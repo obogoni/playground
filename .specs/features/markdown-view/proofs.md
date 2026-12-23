@@ -1,6 +1,6 @@
 # markdown-view proofs
 
-**HEAD**: 3550851
+**HEAD**: 28f60fb
 **Tree**: clean
 **Shell**: /bin/sh
 **Result**: 50 pass, 1 fail
@@ -64,9 +64,9 @@
 `Run unit` - exit 0
 
 ```
- ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C11 draws a flowchart and a sequence diagram 41ms
- ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C12 keeps the diagram colours as theme variables 3ms
- ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C13 reports a broken fence and draws the others 7ms
+ ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C11 draws a flowchart and a sequence diagram 40ms
+ ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C12 keeps the diagram colours as theme variables 6ms
+ ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C13 reports a broken fence and draws the others 4ms
  ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C15 loads the diagram renderer only for a mermaid fence 1ms
  ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C33 reports every fence when the renderer fails to load 0ms
  ✓ src/renderer/src/lib/diagram.test.ts > diagram sanitizing (Landing 2) > C18 strips scripts, foreign content, links and handlers from a diagram 2ms
@@ -75,8 +75,8 @@
 
  Test Files  5 passed (5)
       Tests  48 passed (48)
-   Start at  18:56:10
-   Duration  874ms (transform 188ms, setup 0ms, import 344ms, tests 84ms, environment 602ms)
+   Start at  18:57:46
+   Duration  888ms (transform 211ms, setup 0ms, import 369ms, tests 82ms, environment 612ms)
 
 Not implemented: HTMLCanvasElement's getContext() method: without installing the @napi-rs/canvas npm package
 ```

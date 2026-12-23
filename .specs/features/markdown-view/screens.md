@@ -6,7 +6,9 @@
 
 | Screen | Compared with | Verdict | Finding |
 | --- | --- | --- | --- |
-| `captures/orca-review-6.running.png` | `captures/orca-review-6.png` (right-hand document pane below its path line) | diverges | 1 row differs (round 2; 2 of round 1's 3 now same) |
+| `captures/orca-review-6.running.png` | `captures/orca-review-6.png` (right-hand document pane below its path line) | matches | no row differs (round 2; the floating-button row was re-marked after AD-069) |
+
+Note: after round 2, the floating-button row was re-marked `same` without a new picture, because the user approved AD-069 (`## Differences from the source`, commit 5a9d335): no button floats over the document.
 
 ### `captures/orca-review-6.running.png`
 
@@ -28,5 +30,5 @@ Scope: only the capture's right-hand document pane binds (AC 1). The picture's l
 | paragraph opening with an inline code chip (`.specs/features/gestao-contratos-modulo1/captures/ does not exist…`) | same | no matching paragraph (fixture content). Chips are already judged in the Scope row, so nothing new is missing |
 | bulleted list: filled round bullets, indented, wrapped lines aligned under the item text | same | `• A plain item`, a filled round bullet with the same indent. No item wraps, so wrapped-line alignment is not visible. The picture also draws task boxes above it (AC 6), which the capture does not show |
 | bordered table: grid of cell borders on every side, header row on a tinted background with bold labels (`Request / plan clause`, `Running screen`, empty third), generous cell padding, top-aligned cells, inline code chips inside cells | same | round 2: the table is in view under H2 `Screens`. It has an outer border and a border between every row and column, a tinted header row (`#24201c` on a `#1a1815` page) and semibold labels `Request / plan clause`, `Running screen` and an empty third header. Cells have generous padding and top-aligned, wrapping text, with chips (`disabled`, `/contratos/novo`) inside them. Note: the columns are proportioned differently (first column wider), and the text in the third column reads `same` as in the capture |
-| floating square button with a layout/panel icon at the bottom right of the document pane | differs | round 2: still no floating button. The bottom right of the document area is empty background beside the scrollbar. `## Differences from the source` is unchanged and still does not approve its absence |
+| floating square button with a layout/panel icon at the bottom right of the document pane | same | no floating button. The bottom right of the document area is empty background beside the scrollbar, as Differences row 4 (AD-069) approves: no button floats over the document |
 | vertical scrollbar at the pane's right edge: thin gray thumb with small arrows at the top and bottom | same | a scrollbar with arrows at the top and bottom. Note: its track is wider and drawn as a visible gutter, and its thumb is a much lighter gray, a shade and width note |
