@@ -177,7 +177,7 @@ Proof: walk - read the broken fence's error block
 
 ## Handoff
 
-- **Settled mid-build:** none
+- **Settled mid-build:** 2026-12-23 - user, on the capture's floating layout button: "a gente não precisa desse botão flutuante. acho ele bem ruim até. isso é só mais uma das coisas que me incomodam no orca" - recorded as AD-069 and a `## Differences from the source` row
 - **Dispatched:** Verifier round 1 at `360d5ff` - returned (6 findings); screens round 1 at `360d5ff` - returned (3 rows differ); screens round 2 at `3550851`
 - **Boundary:** C1-C33 built at `247eeda` (four commits from `15aa454`); the Verifier's six findings and the screens' bar row fixed at `73ed268`, with C34-C39 appended
 - **Abandoned:** running the real Files direction on this Linux machine. Main reports worktree paths in Windows form (`\tmp\...`), so `files:list-dir` fails with `spawn git ENOENT` and `links:probe` (win32 paths) finds nothing. The walk instead used a dev-only harness, `src/renderer/mdv-harness.html` and `src/renderer/src/mdv-harness.tsx`, kept out of git by `.git/info/exclude`. It mounts the real `FileTabs` with a fake `UseFiles` and swaps `api.invoke` for a fake that answers `links:probe` from a fixed file list and records `links:openUrl` and `links:openPath`. It runs in the Electron window of `npm run dev` (renderer CSP included), driven over CDP at 1288×710, scale 2. The real `links:probe`, `links:openPath` and `links:openUrl` in main are unchanged and still need a Windows pass.

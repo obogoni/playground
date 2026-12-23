@@ -172,6 +172,7 @@ A click on a drawn diagram opens it over the whole window, where it can be zoome
 | The editing toolbar (¶, H1–H3, bold, italic, strike, lists, quote, link, image) and the edit pencil | nothing - the view is read-only | y - AD-068 |
 | `verified_sha: …` as a plain first line | a collapsible "Front matter" block | y - AD-068 |
 | The side split, its path line and its header icons | not in this plan - slice `FilePanel` | y - AD-068 |
+| A floating square layout/panel button at the bottom right of the document pane | nothing - no button floats over the document | y - AD-069 |
 
 ## Sources
 
