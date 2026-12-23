@@ -34,12 +34,22 @@ export function headingSlug(text: string): string {
     .replace(/ /g, '-')
 }
 
-/** The slug for the next heading of a document: `x`, then `x-1`, `x-2`… */
+/**
+ * The slug for the next heading of a document: `x`, then `x-1`, `x-2`…,
+ * skipping any slug already handed out — `Notes`, `Notes 1`, `Notes` gives
+ * `notes`, `notes-1`, `notes-2`, as GitHub's slugger does. `seen` holds every
+ * slug given so far, with the last number tried for each base.
+ */
 export function uniqueSlug(text: string, seen: Map<string, number>): string {
   const base = headingSlug(text)
-  const count = seen.get(base)
-  seen.set(base, (count ?? -1) + 1)
-  return count === undefined ? base : `${base}-${count + 1}`
+  let slug = base
+  while (seen.has(slug)) {
+    const count = (seen.get(base) ?? 0) + 1
+    seen.set(base, count)
+    slug = `${base}-${count}`
+  }
+  seen.set(slug, 0)
+  return slug
 }
 
 /**

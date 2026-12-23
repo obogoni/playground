@@ -134,3 +134,37 @@ describe('svgNaturalSize', () => {
     expect(svgNaturalSize('<svg>')).toEqual({ width: 0, height: 0 })
   })
 })
+
+describe('the sanitizer on the drawing path (Landing 2)', () => {
+  it('C34 every drawn diagram passes through the sanitizer', async () => {
+    const raw = '<svg><script>alert(1)</script><rect/></svg>'
+    const seen: string[] = []
+    const drawer = createDiagramDrawer(async () => ({
+      render: async () => raw,
+      sanitize: (svg) => {
+        seen.push(svg)
+        return `<svg data-clean="1">${svg.length}</svg>`
+      }
+    }))
+
+    expect(await drawer.draw(['flowchart LR', 'pie'])).toEqual([
+      { ok: true, svg: `<svg data-clean="1">${raw.length}</svg>` },
+      { ok: true, svg: `<svg data-clean="1">${raw.length}</svg>` }
+    ])
+    expect(seen).toEqual([raw, raw])
+
+    const real = await loadDiagramRenderer()
+    const clean = real.sanitize(
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script>' +
+        '<style>*{}</style><foreignObject><div>x</div></foreignObject>' +
+        '<a href="https://evil.example"><text>t</text></a><rect onclick="alert(3)"/></svg>'
+    )
+    const names = tagNames(clean)
+    for (const forbidden of ['script', 'style', 'foreignobject', 'a', 'div']) {
+      expect(names).not.toContain(forbidden)
+    }
+    expect(clean).not.toMatch(/\son[a-z]+\s*=/i)
+    expect(clean).not.toContain('evil.example')
+    expect(names).toEqual(expect.arrayContaining(['svg', 'rect', 'text']))
+  })
+})

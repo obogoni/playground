@@ -245,3 +245,13 @@ describe('renderDocument (markdown-view S1–S3)', () => {
     }
   })
 })
+
+describe('heading anchors stay unique (AC 16)', () => {
+  it('C35 never gives two headings one anchor', () => {
+    const { html } = renderDocument('## Notes\n\n## Notes 1\n\n## Notes\n\n## Notes-2\n')
+    const anchors = [...html.matchAll(/data-anchor="([^"]*)"/g)].map((m) => m[1])
+
+    expect(anchors.slice(0, 3)).toEqual(['notes', 'notes-1', 'notes-2'])
+    expect(new Set(anchors).size).toBe(anchors.length)
+  })
+})

@@ -6,7 +6,13 @@ import { api } from '../lib/api'
 import { commitTabTitle } from '../lib/commit-view'
 import { ALL_CHANGES_KEY, tabKeyOf } from '../lib/diff-view'
 import type { BulkClose } from '../lib/files-view'
-import { forgetClosed, toggleSource, viewerFor, type SourceTabs } from '../lib/markdown-view'
+import {
+  forgetClosed,
+  sourceToggleLabel,
+  toggleSource,
+  viewerFor,
+  type SourceTabs
+} from '../lib/markdown-view'
 import type { DiffTab, FileTab, StripTab, UseFiles } from '../lib/use-files'
 import { AllChangesTab } from './AllChangesTab'
 import { CodeViewer } from './CodeViewer'
@@ -70,7 +76,6 @@ function changeShortcut(event: KeyboardEvent): 'next' | 'previous' | null {
 interface MarkdownHost {
   worktreePath: string
   showingSource: boolean
-  onToggleSource: () => void
   onOpenFile: (path: string, anchor: string | null) => void
   onToast: (message: string) => void
   initialAnchor: string | null
@@ -81,13 +86,21 @@ interface MarkdownHost {
 function FileBody({ tab, markdown }: { tab: FileTab; markdown: MarkdownHost }): JSX.Element {
   if (!tab.content) return <div className="file-tabs-note">Loading…</div>
   const content = tab.content
+  // `viewerFor` decides every kind (markdown-view AC 1, AC 8): a `.md` read as
+  // text renders, with a switch to this same Monaco view; one that is not text
+  // keeps today's placeholder.
+  const viewer = viewerFor(tab.path, content)
+  if (content.kind === 'text') {
+    return viewer === 'markdown' ? (
+      <MarkdownView path={tab.path} text={content.text} {...markdown} />
+    ) : (
+      <CodeViewer path={tab.path} text={content.text} />
+    )
+  }
+  if (viewer === 'error' && content.kind === 'error') {
+    return <div className="file-tabs-error">{content.message}</div>
+  }
   switch (content.kind) {
-    case 'text':
-      // A `.md` / `.markdown` reads rendered, with a switch to this same Monaco view.
-      if (viewerFor(tab.path, content) === 'markdown') {
-        return <MarkdownView path={tab.path} text={content.text} {...markdown} />
-      }
-      return <CodeViewer path={tab.path} text={content.text} />
     case 'binary':
       return <FilePlaceholder path={tab.path} kind="binary" size={content.size} />
     case 'too-large':
@@ -244,6 +257,14 @@ export function FileTabs({ worktreePath, files, onToast, onDiscard }: FileTabsPr
       })
       .catch((err) => onToast(err instanceof Error ? err.message : String(err)))
   }
+
+  // The open file tab that reads as markdown, which gets the source switch.
+  const markdownTab =
+    active?.kind === 'file' &&
+    active.content !== null &&
+    viewerFor(active.path, active.content) === 'markdown'
+      ? active
+      : null
 
   // The Overview is not a diff: it gets none of the diff controls.
   const onDiffSurface = active !== null && active.kind !== 'file' && active.kind !== 'pr-overview'
@@ -514,6 +535,19 @@ export function FileTabs({ worktreePath, files, onToast, onDiscard }: FileTabsPr
             <span>{label}</span>
           </button>
         ))}
+        {/* markdown-view AC 2: a rendered markdown tab's switch to its source sits
+            at the right of this row, where Orca keeps it in its header. */}
+        {markdownTab && (
+          <button
+            type="button"
+            className="file-tabs-launcher file-tabs-source-toggle"
+            aria-pressed={sourceTabs.has(tabKeyOf(markdownTab))}
+            onClick={() => setSourceTabs((tabs) => toggleSource(tabs, tabKeyOf(markdownTab)))}
+          >
+            <Icon name="code" size={14} />
+            <span>{sourceToggleLabel(sourceTabs.has(tabKeyOf(markdownTab)))}</span>
+          </button>
+        )}
       </div>
 
       <div className="file-tabs-body">
@@ -571,7 +605,6 @@ export function FileTabs({ worktreePath, files, onToast, onDiscard }: FileTabsPr
             markdown={{
               worktreePath,
               showingSource: sourceTabs.has(tabKeyOf(active)),
-              onToggleSource: () => setSourceTabs((tabs) => toggleSource(tabs, tabKeyOf(active))),
               onOpenFile: openFromLink,
               onToast,
               initialAnchor: anchors.get(tabKeyOf(active)) ?? null,

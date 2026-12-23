@@ -50,28 +50,26 @@ export function clampZoom(zoom: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom))
 }
 
-/** Zooms to `nextZoom` (clamped) keeping the content point under `anchor` where it is. */
+/** Zooms to `nextZoom` (clamped to 25%–800%) keeping the content point under `anchor` where it is. */
 export function zoomAt(
   view: PanZoomView,
   nextZoom: number,
   anchor: Point,
   viewport: Size,
-  fit: number,
-  content: Size
+  fit: number
 ): PanZoomView {
   const zoom = clampZoom(nextZoom)
   const from = { x: anchor.x - viewport.width / 2, y: anchor.y - viewport.height / 2 }
   const scale = fit * view.zoom
   const nextScale = fit * zoom
+  // Not clamped: the point under the pointer stays put at every zoom; only a
+  // drag keeps the diagram reachable (`panBy`).
   return {
     zoom,
-    center: keepReachable(
-      {
-        x: view.center.x + from.x / scale - from.x / nextScale,
-        y: view.center.y + from.y / scale - from.y / nextScale
-      },
-      content
-    )
+    center: {
+      x: view.center.x + from.x / scale - from.x / nextScale,
+      y: view.center.y + from.y / scale - from.y / nextScale
+    }
   }
 }
 
@@ -80,12 +78,11 @@ export function stepZoom(
   view: PanZoomView,
   direction: 'in' | 'out',
   viewport: Size,
-  fit: number,
-  content: Size
+  fit: number
 ): PanZoomView {
   const next = direction === 'in' ? view.zoom * ZOOM_STEP : view.zoom / ZOOM_STEP
   const middle = { x: viewport.width / 2, y: viewport.height / 2 }
-  return zoomAt(view, next, middle, viewport, fit, content)
+  return zoomAt(view, next, middle, viewport, fit)
 }
 
 export function canZoomIn(view: PanZoomView): boolean {

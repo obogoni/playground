@@ -62,21 +62,14 @@ describe('the diagram viewer (AC 23–27)', () => {
     expect(wheelZoomFactor(100, 0)).toBeCloseTo(1 / 1.25, 10)
     expect(wheelZoomFactor(-3, 1)).toBeCloseTo(Math.exp((48 * Math.log(1.25)) / 100), 10)
 
-    const zoomed = zoomAt(
-      view,
-      view.zoom * wheelZoomFactor(-100, 0),
-      pointer,
-      viewport,
-      fit,
-      content
-    )
+    const zoomed = zoomAt(view, view.zoom * wheelZoomFactor(-100, 0), pointer, viewport, fit)
     expect(zoomed.zoom).toBeGreaterThan(1)
     const after = screenOf(zoomed, fit, under)
     expect(after.x).toBeCloseTo(pointer.x, 6)
     expect(after.y).toBeCloseTo(pointer.y, 6)
 
-    expect(zoomAt(view, 50, pointer, viewport, fit, content).zoom).toBe(8)
-    expect(zoomAt(view, 0.01, pointer, viewport, fit, content).zoom).toBe(0.25)
+    expect(zoomAt(view, 50, pointer, viewport, fit).zoom).toBe(8)
+    expect(zoomAt(view, 0.01, pointer, viewport, fit).zoom).toBe(0.25)
   })
 
   it('C28 pans by the drag distance', () => {
@@ -97,17 +90,17 @@ describe('the diagram viewer (AC 23–27)', () => {
     const fit = fitScale(content, viewport)
     let view = fittedView(content)
 
-    view = stepZoom(view, 'in', viewport, fit, content)
+    view = stepZoom(view, 'in', viewport, fit)
     expect(view.zoom).toBeCloseTo(1.25, 10)
-    view = stepZoom(view, 'out', viewport, fit, content)
+    view = stepZoom(view, 'out', viewport, fit)
     expect(view.zoom).toBeCloseTo(1, 10)
 
-    for (let i = 0; i < 20; i++) view = stepZoom(view, 'in', viewport, fit, content)
+    for (let i = 0; i < 20; i++) view = stepZoom(view, 'in', viewport, fit)
     expect(view.zoom).toBe(8)
     expect(canZoomIn(view)).toBe(false)
     expect(canZoomOut(view)).toBe(true)
 
-    for (let i = 0; i < 40; i++) view = stepZoom(view, 'out', viewport, fit, content)
+    for (let i = 0; i < 40; i++) view = stepZoom(view, 'out', viewport, fit)
     expect(view.zoom).toBe(0.25)
     expect(canZoomOut(view)).toBe(false)
     expect(canZoomIn(view)).toBe(true)
@@ -120,7 +113,7 @@ describe('the diagram viewer (AC 23–27)', () => {
   it('C30 fit returns to the fitted view', () => {
     const fit = fitScale(content, viewport)
     const wandered = panBy(
-      zoomAt(fittedView(content), 3, { x: 100, y: 100 }, viewport, fit, content),
+      zoomAt(fittedView(content), 3, { x: 100, y: 100 }, viewport, fit),
       { x: 250, y: 80 },
       fit * 3,
       content
@@ -128,5 +121,24 @@ describe('the diagram viewer (AC 23–27)', () => {
     expect(wandered).not.toEqual(fittedView(content))
 
     expect(fittedView(content)).toEqual({ zoom: 1, center: { x: 200, y: 50 } })
+  })
+})
+
+describe('zooming out around the pointer (AC 24)', () => {
+  it('C36 zooming out keeps the point under the pointer', () => {
+    const fit = fitScale(content, viewport)
+    const pointer = { x: 700, y: 200 }
+    let view = fittedView(content)
+    const scale0 = fit * view.zoom
+    const offset0 = viewOffset(view, viewport, scale0)
+    const under = { x: (pointer.x - offset0.x) / scale0, y: (pointer.y - offset0.y) / scale0 }
+
+    for (let notch = 1; notch <= 12; notch++) {
+      view = zoomAt(view, view.zoom * wheelZoomFactor(100, 0), pointer, viewport, fit)
+      const after = screenOf(view, fit, under)
+      expect(after.x).toBeCloseTo(pointer.x, 6)
+      expect(after.y).toBeCloseTo(pointer.y, 6)
+    }
+    expect(view.zoom).toBe(0.25)
   })
 })

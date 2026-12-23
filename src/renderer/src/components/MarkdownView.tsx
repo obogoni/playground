@@ -4,7 +4,7 @@ import { api } from '../lib/api'
 import { diagramDrawer, diagramErrorText } from '../lib/diagram'
 import { renderDocument } from '../lib/markdown'
 import { classifyLink, linkAction, type LinkAction } from '../lib/markdown-links'
-import { languageForFence, sourceToggleLabel } from '../lib/markdown-view'
+import { languageForFence } from '../lib/markdown-view'
 import { monaco } from '../lib/monaco-setup'
 import { CodeViewer } from './CodeViewer'
 import { DiagramViewer } from './DiagramViewer'
@@ -16,8 +16,8 @@ interface MarkdownViewProps {
   text: string
   /** The worktree, absolute: what relative links outside it are resolved against. */
   worktreePath: string
+  /** The tab shows its Monaco source; the switch lives in the tab strip's launcher row. */
   showingSource: boolean
-  onToggleSource: () => void
   /** Opens a file of the worktree in a tab, scrolled to `anchor` when it is markdown. */
   onOpenFile: (path: string, anchor: string | null) => void
   onToast: (message: string) => void
@@ -39,7 +39,6 @@ export function MarkdownView({
   text,
   worktreePath,
   showingSource,
-  onToggleSource,
   onOpenFile,
   onToast,
   initialAnchor = null,
@@ -47,11 +46,6 @@ export function MarkdownView({
 }: MarkdownViewProps): JSX.Element {
   return (
     <div className="markdown-view">
-      <div className="markdown-view-bar">
-        <button type="button" className="markdown-view-toggle" onClick={onToggleSource}>
-          {sourceToggleLabel(showingSource)}
-        </button>
-      </div>
       {showingSource ? (
         <CodeViewer path={path} text={text} />
       ) : (
@@ -77,7 +71,7 @@ function RenderedDocument({
   onToast,
   initialAnchor,
   onAnchorUsed
-}: Omit<MarkdownViewProps, 'showingSource' | 'onToggleSource'>): JSX.Element {
+}: Omit<MarkdownViewProps, 'showingSource'>): JSX.Element {
   const rendered = useMemo(() => renderDocument(text), [text])
   const scrollerRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)

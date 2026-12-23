@@ -86,8 +86,7 @@ export function DiagramViewer({ svg, onClose }: DiagramViewerProps): JSX.Element
           current.zoom * wheelZoomFactor(event.deltaY, event.deltaMode),
           anchor,
           size,
-          fitScale(content, size),
-          content
+          fitScale(content, size)
         )
       )
     }
@@ -113,9 +112,7 @@ export function DiagramViewer({ svg, onClose }: DiagramViewerProps): JSX.Element
 
   const step = useCallback(
     (direction: 'in' | 'out') =>
-      setView((current) =>
-        stepZoom(current, direction, viewport, fitScale(content, viewport), content)
-      ),
+      setView((current) => stepZoom(current, direction, viewport, fitScale(content, viewport))),
     [viewport, content]
   )
 
