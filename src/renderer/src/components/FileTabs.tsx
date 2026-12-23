@@ -6,6 +6,7 @@ import { api } from '../lib/api'
 import { commitTabTitle } from '../lib/commit-view'
 import { ALL_CHANGES_KEY, tabKeyOf } from '../lib/diff-view'
 import type { BulkClose } from '../lib/files-view'
+import { forgetClosed, toggleSource, viewerFor, type SourceTabs } from '../lib/markdown-view'
 import type { DiffTab, FileTab, StripTab, UseFiles } from '../lib/use-files'
 import { AllChangesTab } from './AllChangesTab'
 import { CodeViewer } from './CodeViewer'
@@ -14,6 +15,7 @@ import { DiffViewer, type DiffHandle } from './DiffViewer'
 import { FileIcon } from './FileIcon'
 import { FilePlaceholder } from './FilePlaceholder'
 import { Icon, type IconName } from './Icon'
+import { MarkdownView } from './MarkdownView'
 import { PrDiffTab } from './PrDiffTab'
 import { PrOverview } from './PrOverview'
 import './FileTabs.css'
@@ -64,12 +66,27 @@ function changeShortcut(event: KeyboardEvent): 'next' | 'previous' | null {
   return event.shiftKey ? 'previous' : 'next'
 }
 
+/** How a markdown tab is shown and where its links go (markdown-view). */
+interface MarkdownHost {
+  worktreePath: string
+  showingSource: boolean
+  onToggleSource: () => void
+  onOpenFile: (path: string, anchor: string | null) => void
+  onToast: (message: string) => void
+  initialAnchor: string | null
+  onAnchorUsed: () => void
+}
+
 /** What an open file shows: the file, or why it cannot be shown. */
-function FileBody({ tab }: { tab: FileTab }): JSX.Element {
+function FileBody({ tab, markdown }: { tab: FileTab; markdown: MarkdownHost }): JSX.Element {
   if (!tab.content) return <div className="file-tabs-note">Loading…</div>
   const content = tab.content
   switch (content.kind) {
     case 'text':
+      // A `.md` / `.markdown` reads rendered, with a switch to this same Monaco view.
+      if (viewerFor(tab.path, content) === 'markdown') {
+        return <MarkdownView path={tab.path} text={content.text} {...markdown} />
+      }
       return <CodeViewer path={tab.path} text={content.text} />
     case 'binary':
       return <FilePlaceholder path={tab.path} kind="binary" size={content.size} />
@@ -160,6 +177,41 @@ export function FileTabs({ worktreePath, files, onToast, onDiscard }: FileTabsPr
   }, [])
 
   const [menu, setMenu] = useState<StripMenu | null>(null)
+
+  // markdown-view AC 2: each markdown tab's rendered/source choice, kept while
+  // the tab is open and dropped when it closes, so a reopened tab is rendered.
+  // Pruned while rendering, when the set of open tabs changes.
+  const [sourceTabs, setSourceTabs] = useState<SourceTabs>(() => new Set())
+  const openKeys = files.strip.map(tabKeyOf).join('\n')
+  const [prunedFor, setPrunedFor] = useState(openKeys)
+  if (prunedFor !== openKeys) {
+    setPrunedFor(openKeys)
+    setSourceTabs((tabs) => forgetClosed(tabs, openKeys.split('\n')))
+  }
+  // A heading a link asked for, scrolled to when the opened tab first renders.
+  const [anchors, setAnchors] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const { openFile } = files
+  const openFromLink = useCallback(
+    (path: string, anchor: string | null): void => {
+      const key = tabKeyOf({ kind: 'file', path })
+      setAnchors((current) => {
+        const next = new Map(current)
+        if (anchor) next.set(key, anchor)
+        else next.delete(key)
+        return next
+      })
+      openFile(path)
+    },
+    [openFile]
+  )
+  const anchorUsed = useCallback((key: string): void => {
+    setAnchors((current) => {
+      if (!current.has(key)) return current
+      const next = new Map(current)
+      next.delete(key)
+      return next
+    })
+  }, [])
 
   // Any click or Escape dismisses the menu and changes no tab, as the sidebar's
   // and the commit list's menus do (FPOL-13).
@@ -513,7 +565,19 @@ export function FileTabs({ worktreePath, files, onToast, onDiscard }: FileTabsPr
             onUnchanged={(mode) => files.pressUnchanged(tabKeyOf(active), mode)}
           />
         ) : (
-          <FileBody key={tabKeyOf(active)} tab={active} />
+          <FileBody
+            key={tabKeyOf(active)}
+            tab={active}
+            markdown={{
+              worktreePath,
+              showingSource: sourceTabs.has(tabKeyOf(active)),
+              onToggleSource: () => setSourceTabs((tabs) => toggleSource(tabs, tabKeyOf(active))),
+              onOpenFile: openFromLink,
+              onToast,
+              initialAnchor: anchors.get(tabKeyOf(active)) ?? null,
+              onAnchorUsed: () => anchorUsed(tabKeyOf(active))
+            }}
+          />
         )}
       </div>
     </div>

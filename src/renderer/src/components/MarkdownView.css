@@ -1,0 +1,289 @@
+/*
+ * A markdown file rendered for reading (markdown-view), styled after the
+ * document area of `captures/orca-review-6.png`: a readable column, large
+ * headings, bordered tables and inline code as tinted chips.
+ */
+
+.markdown-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.markdown-view-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.markdown-view-toggle {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.markdown-view-toggle:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.markdown-view-scroller {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* The theme mapping every drawn diagram reads, in the page and in the viewer. */
+.md-diagram-theme {
+  --pele-bg: var(--panel);
+  --pele-fg: var(--text);
+  --pele-muted: var(--text-muted);
+  --pele-line: var(--text-muted);
+  --pele-surface: var(--panel-2);
+  --pele-surface-alt: var(--bg);
+  --pele-border: var(--border-strong);
+  --pele-accent: var(--accent);
+  --pele-font: var(--font-ui);
+  --pele-font-mono: var(--font-mono);
+}
+
+.markdown-doc {
+  max-width: 880px;
+  padding: 20px 32px 48px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.markdown-doc > :first-child {
+  margin-top: 0;
+}
+
+.markdown-doc p,
+.markdown-doc ul,
+.markdown-doc ol,
+.markdown-doc blockquote,
+.markdown-doc pre,
+.markdown-doc table,
+.markdown-doc details,
+.markdown-doc .md-diagram {
+  margin: 0 0 14px;
+}
+
+.markdown-doc h1,
+.markdown-doc h2,
+.markdown-doc h3,
+.markdown-doc h4,
+.markdown-doc h5,
+.markdown-doc h6 {
+  margin: 28px 0 12px;
+  line-height: 1.3;
+  font-weight: 700;
+  scroll-margin-top: 12px;
+}
+
+.markdown-doc h1 {
+  font-size: 28px;
+}
+
+.markdown-doc h2 {
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.markdown-doc h3 {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.markdown-doc h4,
+.markdown-doc h5,
+.markdown-doc h6 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.markdown-doc ul,
+.markdown-doc ol {
+  padding-left: 22px;
+}
+
+.markdown-doc li + li {
+  margin-top: 2px;
+}
+
+.markdown-doc a {
+  color: inherit;
+  text-decoration: none;
+  cursor: default;
+}
+
+/* Only a link that can act looks like one. */
+.markdown-doc a[data-target] {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.markdown-doc code,
+.md-diagram-error,
+.md-diagram-source {
+  /* Source text reads as typed: no `-->` drawn as an arrow. */
+  font-variant-ligatures: none;
+}
+
+.markdown-doc code {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel-2);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.markdown-doc pre {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  overflow-x: auto;
+  line-height: 1.5;
+}
+
+.markdown-doc pre code {
+  padding: 0;
+  border: none;
+  background: none;
+}
+
+.markdown-doc blockquote {
+  padding-left: 12px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-muted);
+}
+
+.markdown-doc hr {
+  margin: 20px 0;
+  border: none;
+  border-top: 1px solid var(--border);
+}
+
+.markdown-doc table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.markdown-doc th,
+.markdown-doc td {
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  /* Break a long token only when it has to, never a short word to squeeze a column. */
+  overflow-wrap: break-word;
+}
+
+.markdown-doc th {
+  font-weight: 600;
+  background: color-mix(in oklab, var(--panel-2) 60%, transparent);
+}
+
+/* Task lists: a box per item, which nothing toggles (AC 6). */
+.markdown-doc li.md-task-item {
+  list-style: none;
+}
+
+.markdown-doc ul > li.md-task-item {
+  margin-left: -20px;
+}
+
+.md-task {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin-right: 7px;
+  border: 1.5px solid var(--text-muted);
+  border-radius: 3px;
+  vertical-align: -1px;
+}
+
+.md-task[aria-checked='true'] {
+  border-color: var(--accent);
+  background: var(--accent)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 11px no-repeat;
+}
+
+/* Front matter: one block, expanded, that its label folds (AC 5). */
+.md-front-matter {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.md-front-matter > summary {
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.md-front-matter > pre {
+  margin: 0;
+  border: none;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 8px 8px;
+}
+
+/* Diagrams: scaled to the column, never wider (AC 12). */
+.md-diagram {
+  max-width: 100%;
+}
+
+.md-diagram[data-state='loading'] {
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.md-diagram[data-state='drawn'] {
+  cursor: zoom-in;
+  border-radius: 8px;
+}
+
+.md-diagram[data-state='drawn']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.md-diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.md-diagram-error {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--red);
+  white-space: pre-wrap;
+}
+
+.md-diagram-source {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
