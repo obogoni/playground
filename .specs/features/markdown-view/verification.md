@@ -41,6 +41,12 @@
 | C31 | walk - scroll a document, open a diagram, press Escape; reopen, press Close | yes - overlay portal, focus returned with `preventScroll`; nothing at the lib layer to test |
 | C32 | walk - click a broken diagram's error block | yes - `openDiagram` returns unless `data-state` is `drawn`; a walk fits the component |
 | C33 | `diagram.test.ts` `C33 reports every fence when the renderer fails to load` | yes - exact result per fence with the load error |
+| C34 | `diagram.test.ts` `C34 every drawn diagram passes through the sanitizer` | builder's row, appended after the round (verify.md step 3: no second Verifier) - fails if the drawer skips `sanitize` (a marking fake) or the real config keeps a forbidden tag |
+| C35 | `markdown.test.ts` `C35 never gives two headings one anchor` | builder's row - the Verifier's own example, asserted exactly, plus every anchor unique; red at `3550851`'s parent before `73ed268` |
+| C36 | `pan-zoom.test.ts` `C36 zooming out keeps the point under the pointer` | builder's row - the Verifier's example shape, twelve notches to the 25% floor, the screen point held to 6 places; red before `73ed268` |
+| C37 | walk - zoom in twice, drag, press Fit to screen | builder's row - walk in `checks.md`: 156% dragged, back to 100% with 16 px each side |
+| C38 | walk - open a binary, a too-large and a missing `.md` | builder's row - walk in `checks.md`: three placeholders, no markdown view, no switch |
+| C39 | walk - read the broken fence's error block | builder's row - walk in `checks.md`: message, then the source as text in a `pre` |
 
 ## Findings
 
