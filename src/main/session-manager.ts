@@ -194,8 +194,13 @@ export class SessionManager {
    * (the PTY — and its buffer — never survive a restart). */
   readonly #retained = new Map<string, SessionRingBuffer>()
   #activeId: string | null = null
-  /** Ids whose PTY the host is still creating; a respawn of one is a no-op (PTYH-28). */
-  readonly #starting = new Set<string>()
+  /**
+   * Sessions whose PTY the host is still creating; a respawn of one is a no-op
+   * (PTYH-28). Each holds the hooks its agent sent meanwhile: herdr-core starts
+   * the agent before the app has its terminal, and what it says first carries
+   * the transcript a later run of the app reads its state from (HCS-10).
+   */
+  readonly #starting = new Map<string, Record<string, unknown>[]>()
   /** Bumped by `killAll`; a spawn that started before the bump is killed on arrival (PTYH-19). */
   // SPEC_DEVIATION: design.md names a `#disposed` flag set by killAll.
   // Reason: a counter kills the same in-flight spawns but does not refuse every
@@ -313,8 +318,7 @@ export class SessionManager {
         }
     // The prompt goes to this launch only: it is never persisted, so Respawn and
     // Duplicate start without it (APR-33, APR-34).
-    await this.#start(meta, prompt) // rejects on a bad cwd/shell/agent before anything is persisted (PTYH-14)
-    this.#persistUpsert(meta)
+    await this.#launch(meta, prompt)
     return this.#toView(meta)
   }
 
@@ -368,8 +372,7 @@ export class SessionManager {
       ...(src.command ? { command: src.command } : {}),
       ...(src.task ? { task: src.task } : {})
     }
-    await this.#start(meta)
-    this.#persistUpsert(meta)
+    await this.#launch(meta)
     return this.#toView(meta)
   }
 
@@ -397,8 +400,7 @@ export class SessionManager {
       status: 'running',
       ...(src.task ? { task: src.task } : {})
     }
-    await this.#start(meta, undefined, ['--resume', claudeId, '--fork-session'])
-    this.#persistUpsert(meta)
+    await this.#launch(meta, undefined, ['--resume', claudeId, '--fork-session'])
     return this.#toView(meta)
   }
 
@@ -444,8 +446,7 @@ export class SessionManager {
     if (this.#running.has(id) || this.#starting.has(id)) return this.#toView(meta)
     this.#retained.delete(id) // fresh PTY → drop the stale preview buffer
     const live: PersistedSession = { ...meta, status: 'running' }
-    await this.#start(live) // a failed spawn persists nothing: the session stays stopped (PTYH-14)
-    this.#persistUpsert(live)
+    await this.#launch(live)
     this.deps.emit('session:status', {
       id,
       status: 'running',
@@ -486,7 +487,10 @@ export class SessionManager {
   /** A hook event for one session, routed here by the activity hook server. */
   handleHookEvent(sessionId: string, payload: Record<string, unknown>): void {
     const session = this.#running.get(sessionId)
-    if (!session) return
+    if (!session) {
+      this.#starting.get(sessionId)?.push(payload)
+      return
+    }
     this.#setActivity(session, applyHookEvent(session.activity, payload))
     this.#follow(session, editedPathOf(payload))
     const transcript = payload.transcript_path
@@ -565,6 +569,23 @@ export class SessionManager {
     return agent
   }
 
+  /**
+   * Start a session, persist it and hand it the hooks that came before it was
+   * there. A spawn that fails persists nothing, so a respawned session stays
+   * stopped (PTYH-14).
+   */
+  async #launch(meta: PersistedSession, prompt?: string, extraArgs?: string[]): Promise<void> {
+    const early: Record<string, unknown>[] = []
+    this.#starting.set(meta.id, early)
+    try {
+      await this.#start(meta, prompt, extraArgs)
+    } finally {
+      this.#starting.delete(meta.id)
+    }
+    this.#persistUpsert(meta)
+    for (const payload of early) this.handleHookEvent(meta.id, payload)
+  }
+
   /** Spawn the PTY for a meta and wire its streams; registers the Map entry. */
   async #start(meta: PersistedSession, prompt?: string, extraArgs: string[] = []): Promise<void> {
     const shell = this.deps.shell?.() ?? this.deps.config.get().ui.defaultShell
@@ -590,7 +611,6 @@ export class SessionManager {
         : { [ACTIVITY_TOKEN_ENV]: token, ...(taskUrl ? { [TASK_URL_ENV]: taskUrl } : {}) }
     const hookPort = token === null ? null : (this.deps.hooks?.port ?? null)
     const generation = this.#generation
-    this.#starting.add(meta.id)
     let handle: PtyHandle
     try {
       handle = await this.deps.port.spawn(
@@ -602,8 +622,6 @@ export class SessionManager {
       // The run never existed, so its token must not be accepted (PTYH-16).
       if (token !== null) this.deps.hooks?.revoke(token)
       throw err
-    } finally {
-      this.#starting.delete(meta.id)
     }
     if (generation !== this.#generation) {
       // killAll ran while the host was creating this PTY: leave nothing running (PTYH-19).

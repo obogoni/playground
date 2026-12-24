@@ -77,6 +77,8 @@ The app never links to hc or derives its endpoint: it runs `hc server start`, th
 
 **D16. The page waits for the terminal's web font.** xterm measures its cell once, when it opens, and a recovered session opens with the app. Without Cascadia Mono and Consolas the font is a web font, and measured before it arrives the rows came out shorter, so the last ones ended below the pane. The wait has a limit of 3 s.
 
+**D17. A hook that comes before its session is kept (HCS-10).** hc starts the agent before the app has attached to its terminal, so on a slow machine the first hooks arrive while `spawn` is still under way. They used to be dropped, and with them the transcript's path: if the app died before the next hook, the session came back with no state. `SessionManager` now holds them and applies them once the session is there and saved.
+
 ## Failure handling
 
 | Failure | Result |
