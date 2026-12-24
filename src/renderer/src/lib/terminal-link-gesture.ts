@@ -22,16 +22,18 @@ export interface PendingLinkGesture {
 }
 
 /**
- * Intercept only a bare Ctrl + primary press over a link: a plain click, any
- * other chord, or a press over nothing stays the agent's (LINK-14/15/16).
+ * Intercept a Ctrl + primary press over a link: bare Ctrl opens it in the file
+ * panel when it is text, Shift+Ctrl (`external`) with the system app as before
+ * the panel (file-panel AC 8). A plain click, any other chord, or a press over
+ * nothing stays the agent's (LINK-14/15/16).
  */
 export function linkGestureOnMouseDown(
   event: LinkMouseEvent,
   hit: unknown | null
-): 'intercept' | 'pass' {
-  const bareCtrl =
-    event.button === 0 && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey
-  return bareCtrl && hit !== null ? 'intercept' : 'pass'
+): 'intercept' | 'external' | 'pass' {
+  const ctrl = event.button === 0 && event.ctrlKey && !event.altKey && !event.metaKey
+  if (!ctrl || hit === null) return 'pass'
+  return event.shiftKey ? 'external' : 'intercept'
 }
 
 /** Open only if the press is still pending and the pointer stayed under the drag threshold. */

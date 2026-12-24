@@ -7,6 +7,14 @@
   overflow: hidden;
 }
 
+/* file-panel AC 1: the session detail at the left, its folder's file panel at the right. */
+.agents-split {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+}
+
 .agents-detail {
   flex: 1;
   min-width: 0;

@@ -1,0 +1,268 @@
+import type { FileContent } from '../../../shared/files'
+import type { PanelTarget } from '../../../shared/panel'
+import type { LinkTarget } from './markdown-links'
+import { isMarkdownPath } from './markdown-view'
+
+/**
+ * The file panel beside an agent's terminal (file-panel), decided without the
+ * DOM: which tabs a work folder holds, which one is active, how wide the panel
+ * is, what a tab's menu offers and where a link in a panel document goes. The
+ * components only draw what these functions return.
+ */
+
+/** Neither the panel nor the terminal beside it gets narrower than this (AC 5). */
+export const PANEL_MIN_WIDTH = 320
+
+/** How long a reused tab's document flashes (AC 12), as Orca's `editor-reveal-flash`. */
+export const PANEL_FLASH_MS = 1200
+
+/** A line and column to bring into view, once; `seq` tells two clicks on one line apart. */
+export interface PanelReveal {
+  line: number
+  col: number | null
+  seq: number
+}
+
+export interface PanelTab {
+  /** `tabKeyOf(path)`: the identity two spellings of one file share (door 2). */
+  key: string
+  /** The real path as main returned it: what the tab shows, copies and reads. */
+  path: string
+  /** Markdown only: rendered (`preview`) or Monaco (`source`); null for any other file. */
+  view: 'preview' | 'source' | null
+  reveal: PanelReveal | null
+  /** A heading to scroll to, once, when a link to it opened or reused the tab. */
+  anchor: { anchor: string; seq: number } | null
+  /** Bumped on each reuse; the document flashes when it changes. 0 = never reused. */
+  flash: number
+  /** null until the first read answers. */
+  content: FileContent | null
+}
+
+export interface FolderPanel {
+  tabs: PanelTab[]
+  active: string
+  /** The width the user dragged to; null = half the detail area. */
+  width: number | null
+}
+
+/** Every work folder's panel, by `folderKeyOf`. A folder with no tabs has no entry. */
+export type Panels = Readonly<Record<string, FolderPanel>>
+
+/** What a click or a link asks the panel to show. */
+export interface OpenTarget {
+  path: string
+  line?: number | null
+  col?: number | null
+  anchor?: string | null
+}
+
+/** Case and separator blind: Windows paths name one file however they are spelled (AC 12). */
+export function tabKeyOf(path: string): string {
+  return path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+}
+
+/** The key a work folder's panel is kept under (AC 23). */
+export function folderKeyOf(folder: string): string {
+  return tabKeyOf(folder)
+}
+
+/**
+ * Opens `target` in a work folder's panel, or reuses its tab (AC 12, 13): a new
+ * tab goes at the right end and becomes active; an open one becomes active and
+ * flashes. A line opens a markdown file in Source, where the line is (AC 7).
+ * The tab is there before its content is read, so two quick clicks on one file
+ * still give one tab.
+ */
+export function openInPanel(
+  panel: FolderPanel | undefined,
+  target: OpenTarget,
+  seq: number
+): { panel: FolderPanel; reused: boolean } {
+  const key = tabKeyOf(target.path)
+  const line = target.line ?? null
+  const reveal = line === null ? null : { line, col: target.col ?? null, seq }
+  const anchor = target.anchor ? { anchor: target.anchor, seq } : null
+  const markdown = isMarkdownPath(target.path)
+  const existing = panel?.tabs.find((tab) => tab.key === key)
+  if (panel && existing) {
+    const tabs = panel.tabs.map((tab) =>
+      tab.key !== key
+        ? tab
+        : {
+            ...tab,
+            flash: seq,
+            reveal: reveal ?? tab.reveal,
+            anchor: anchor ?? tab.anchor,
+            view: markdown && reveal ? ('source' as const) : tab.view
+          }
+    )
+    return { panel: { ...panel, tabs, active: key }, reused: true }
+  }
+  const tab: PanelTab = {
+    key,
+    path: target.path,
+    view: markdown ? (reveal ? 'source' : 'preview') : null,
+    reveal,
+    anchor,
+    flash: 0,
+    content: null
+  }
+  return {
+    panel: { tabs: [...(panel?.tabs ?? []), tab], active: key, width: panel?.width ?? null },
+    reused: false
+  }
+}
+
+/**
+ * Closes tabs (AC 16, 17). When the active one goes, the tab to its right takes
+ * over, else the one to its left; with none left the folder has no panel.
+ */
+export function closeTabs(panel: FolderPanel, keys: readonly string[]): FolderPanel | null {
+  const closing = new Set(keys)
+  const tabs = panel.tabs.filter((tab) => !closing.has(tab.key))
+  if (tabs.length === 0) return null
+  if (!closing.has(panel.active)) return { ...panel, tabs }
+  const index = panel.tabs.findIndex((tab) => tab.key === panel.active)
+  const right = panel.tabs.slice(index + 1).find((tab) => !closing.has(tab.key))
+  const left = [...panel.tabs.slice(0, index)].reverse().find((tab) => !closing.has(tab.key))
+  return { ...panel, tabs, active: (right ?? left ?? tabs[0]).key }
+}
+
+/** `Close Others`: every tab but `key`, which becomes active. */
+export function closeOtherTabs(panel: FolderPanel, key: string): FolderPanel | null {
+  const kept = closeTabs(
+    panel,
+    panel.tabs.filter((tab) => tab.key !== key).map((tab) => tab.key)
+  )
+  return kept && { ...kept, active: key }
+}
+
+/** Replaces one tab's fields; a tab that closed meanwhile is left closed. */
+export function updateTab(
+  panel: FolderPanel,
+  key: string,
+  change: Partial<Pick<PanelTab, 'view' | 'content'>>
+): FolderPanel {
+  return {
+    ...panel,
+    tabs: panel.tabs.map((tab) => (tab.key === key ? { ...tab, ...change } : tab))
+  }
+}
+
+/** The panel of the folder a session works in, or undefined when it has no tabs (AC 23). */
+export function panelOf(panels: Panels, folder: string): FolderPanel | undefined {
+  return panels[folderKeyOf(folder)]
+}
+
+/** Writes a folder's panel back; null removes it, so the folder shows no panel (AC 17). */
+export function withPanel(panels: Panels, folder: string, panel: FolderPanel | null): Panels {
+  const key = folderKeyOf(folder)
+  if (panel) return { ...panels, [key]: panel }
+  const rest = { ...panels }
+  delete rest[key]
+  return rest
+}
+
+/**
+ * The panel's width in a detail area of `area` px (AC 5): half the area until
+ * the user drags, then the drag clamped so both sides keep 320 px. An area too
+ * narrow for both splits it in half.
+ */
+export function panelWidthFor(width: number | null, area: number): number {
+  if (area < 2 * PANEL_MIN_WIDTH || width === null) return Math.round(area / 2)
+  return Math.round(Math.min(area - PANEL_MIN_WIDTH, Math.max(PANEL_MIN_WIDTH, width)))
+}
+
+/** The line Monaco should bring into view, or null when the file has no such line (AC 7). */
+export function revealLine(line: number, lineCount: number): number | null {
+  return Number.isInteger(line) && line >= 1 && line <= lineCount ? line : null
+}
+
+/** The tab's name: the last segment of its real path (AC 14). */
+export function fileNameOf(path: string): string {
+  return splitPath(path).name
+}
+
+/** The path line's two parts (AC 18): only `folder` is cut with `…` when it does not fit. */
+export function splitPath(path: string): { folder: string; name: string } {
+  const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'))
+  return { folder: path.slice(0, cut + 1), name: path.slice(cut + 1) }
+}
+
+/** `src\a.ts` for a file inside the work folder, null outside it (AC 15). */
+export function relativeInside(folder: string, path: string): string | null {
+  const base = tabKeyOf(folder)
+  const key = tabKeyOf(path)
+  if (!key.startsWith(`${base}\\`)) return null
+  return path.replace(/\//g, '\\').slice(base.length + 1)
+}
+
+export type TabMenuId =
+  | 'close'
+  | 'close-others'
+  | 'close-all'
+  | 'copy-path'
+  | 'copy-relative-path'
+  | 'reveal'
+
+export interface TabMenuItem {
+  id: TabMenuId
+  label: string
+  disabled: boolean
+}
+
+/** A tab's right-click menu (AC 15, AD-070), in Orca's order and labels. */
+export function tabMenuItems(panel: FolderPanel, key: string, folder: string): TabMenuItem[] {
+  const tab = panel.tabs.find((t) => t.key === key)
+  const items: TabMenuItem[] = [
+    { id: 'close', label: 'Close', disabled: false },
+    { id: 'close-others', label: 'Close Others', disabled: panel.tabs.length < 2 },
+    { id: 'close-all', label: 'Close All', disabled: false },
+    { id: 'copy-path', label: 'Copy Path', disabled: false }
+  ]
+  if (tab && relativeInside(folder, tab.path) !== null) {
+    items.push({ id: 'copy-relative-path', label: 'Copy Relative Path', disabled: false })
+  }
+  items.push({ id: 'reveal', label: 'Reveal in File Explorer', disabled: false })
+  return items
+}
+
+/**
+ * Where a Ctrl+click goes (AC 1, 3, 4, 8): text opens in the panel, unless the
+ * press was Shift+Ctrl; everything else goes to the system as it did before.
+ */
+export function panelActionFor(target: PanelTarget, external: boolean): 'panel' | 'system' {
+  return !external && target.kind === 'text' ? 'panel' : 'system'
+}
+
+export type PanelLinkAction =
+  | { do: 'scroll'; anchor: string }
+  | { do: 'open-url'; url: string }
+  | { do: 'open-panel'; path: string; anchor: string | null }
+  | { do: 'open-path'; pathText: string }
+  | { do: 'toast'; message: string }
+  | { do: 'nothing' }
+
+/**
+ * A link in a panel document (AC 22). `classifyLink` resolves it against the
+ * document's own folder; for a file, `answer` is what `links:target` found
+ * there: text opens a panel tab wherever it is, a folder or a non-text file
+ * goes to the system, and a missing one is named in a toast.
+ */
+export function panelLinkAction(target: LinkTarget, answer?: PanelTarget): PanelLinkAction {
+  switch (target.kind) {
+    case 'none':
+      return { do: 'nothing' }
+    case 'anchor':
+      return { do: 'scroll', anchor: target.anchor }
+    case 'https':
+      return { do: 'open-url', url: target.url }
+    case 'file':
+      if (answer?.kind === 'text') {
+        return { do: 'open-panel', path: answer.path, anchor: target.anchor }
+      }
+      if (answer?.kind === 'external') return { do: 'open-path', pathText: target.path }
+      return { do: 'toast', message: `Link target not found: ${target.path}` }
+  }
+}

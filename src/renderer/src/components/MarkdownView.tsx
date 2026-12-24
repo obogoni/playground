@@ -3,7 +3,8 @@ import type { JSX, KeyboardEvent, MouseEvent } from 'react'
 import { api } from '../lib/api'
 import { diagramDrawer, diagramErrorText } from '../lib/diagram'
 import { renderDocument } from '../lib/markdown'
-import { classifyLink, linkAction, type LinkAction } from '../lib/markdown-links'
+import type { PanelReveal } from '../lib/file-panel'
+import { classifyLink, linkAction, type LinkAction, type LinkTarget } from '../lib/markdown-links'
 import { languageForFence } from '../lib/markdown-view'
 import { monaco } from '../lib/monaco-setup'
 import { CodeViewer } from './CodeViewer'
@@ -25,6 +26,13 @@ interface MarkdownViewProps {
   initialAnchor?: string | null
   /** Called once `initialAnchor` was scrolled to, so a later visit starts at the top. */
   onAnchorUsed?: () => void
+  /**
+   * The file panel's own rule for a link to a file (file-panel AC 22): when
+   * given, every file link goes here instead of the worktree's probe and tabs.
+   */
+  onFileLink?: (target: Extract<LinkTarget, { kind: 'file' }>) => void
+  /** The line the Source view brings into view (file-panel AC 7). */
+  reveal?: PanelReveal | null
 }
 
 /**
@@ -42,12 +50,14 @@ export function MarkdownView({
   onOpenFile,
   onToast,
   initialAnchor = null,
-  onAnchorUsed
+  onAnchorUsed,
+  onFileLink,
+  reveal = null
 }: MarkdownViewProps): JSX.Element {
   return (
     <div className="markdown-view">
       {showingSource ? (
-        <CodeViewer path={path} text={text} />
+        <CodeViewer path={path} text={text} reveal={reveal} />
       ) : (
         <RenderedDocument
           path={path}
@@ -57,6 +67,7 @@ export function MarkdownView({
           onToast={onToast}
           initialAnchor={initialAnchor}
           onAnchorUsed={onAnchorUsed}
+          onFileLink={onFileLink}
         />
       )}
     </div>
@@ -70,8 +81,9 @@ function RenderedDocument({
   onOpenFile,
   onToast,
   initialAnchor,
-  onAnchorUsed
-}: Omit<MarkdownViewProps, 'showingSource'>): JSX.Element {
+  onAnchorUsed,
+  onFileLink
+}: Omit<MarkdownViewProps, 'showingSource' | 'reveal'>): JSX.Element {
   const rendered = useMemo(() => renderDocument(text), [text])
   const scrollerRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -235,6 +247,10 @@ function RenderedDocument({
     }
     if (target.kind !== 'file') {
       act(linkAction(target))
+      return
+    }
+    if (onFileLink) {
+      onFileLink(target)
       return
     }
     api

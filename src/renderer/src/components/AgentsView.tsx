@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { JSX, KeyboardEvent } from 'react'
 import type { AgentDef } from '../../../shared/agents'
 import { undoByteFor } from '../lib/terminal-keys'
@@ -9,10 +9,13 @@ import type { PeriodTaskChoice, TimeSnapshot } from '../../../shared/time'
 import type { WorkspaceNode } from '../../../shared/tree'
 import { workCwdOf } from '../../../shared/worktree-match'
 import { agentTileStyle } from '../lib/agent-color'
+import { panelWidthFor } from '../lib/file-panel'
+import type { UseFilePanels } from '../lib/use-file-panels'
 import { openWorktreeTarget } from '../lib/isolation-level'
 import { deriveAttribution, linkedPinFor } from '../lib/session-attribution'
 import { detailPillClass, detailPillText, detailPillTitle } from '../lib/session-activity'
 import { badgeTypeOf, stateClass, typeClass } from '../lib/task-pills'
+import { FilePanel } from './FilePanel'
 import { Icon } from './Icon'
 import { PerfProfiler } from './PerfProfiler'
 import type { PickablePreset } from './PresetMenu'
@@ -47,6 +50,8 @@ interface AgentsViewProps {
   onToast: (message: string) => void
   /** Links a session to a task, or back to its branch with null (HTSK-12, HTSK-13). */
   onSetTask: (id: string, task: SessionTask | null) => void
+  /** The file panels, by work folder; held by App so they survive a direction switch. */
+  filePanels: UseFilePanels
 }
 
 /**
@@ -76,9 +81,25 @@ export function AgentsView({
   onPauseTime,
   onResumeTime,
   onToast,
-  onSetTask
+  onSetTask,
+  filePanels
 }: AgentsViewProps): JSX.Element {
   const active = sessions.find((s) => s.id === selectedId) ?? sessions[0] ?? null
+  // file-panel AC 23: the panel shown is the one of the folder the session works in.
+  const folder = active ? workCwdOf(active) : null
+  const panel = folder ? filePanels.panelFor(folder) : undefined
+
+  // AC 5: the panel's width is a share of the area beside the rail.
+  const splitRef = useRef<HTMLDivElement>(null)
+  const [area, setArea] = useState(0)
+  const hasDetail = active !== null
+  useEffect(() => {
+    const element = splitRef.current
+    if (!element) return
+    const observer = new ResizeObserver(([entry]) => setArea(entry.contentRect.width))
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [hasDetail])
 
   return (
     <div className="agents-view">
@@ -99,26 +120,39 @@ export function AgentsView({
         onSetTask={onSetTask}
       />
       {active ? (
-        <PerfProfiler name="SessionDetail" id={active.id}>
-          <SessionDetail
-            session={active}
-            tree={tree}
-            agents={agents}
-            tasks={tasks}
-            time={time}
-            onStop={onStop}
-            onRespawn={onRespawn}
-            onRemove={onRemove}
-            onRename={onRename}
-            onDuplicate={onDuplicate}
-            onFork={onFork}
-            onOpenWorktree={onOpenWorktree}
-            onPauseTime={onPauseTime}
-            onResumeTime={onResumeTime}
-            onToast={onToast}
-            onSetTask={onSetTask}
-          />
-        </PerfProfiler>
+        <div className="agents-split" ref={splitRef}>
+          <PerfProfiler name="SessionDetail" id={active.id}>
+            <SessionDetail
+              session={active}
+              tree={tree}
+              agents={agents}
+              tasks={tasks}
+              time={time}
+              onStop={onStop}
+              onRespawn={onRespawn}
+              onRemove={onRemove}
+              onRename={onRename}
+              onDuplicate={onDuplicate}
+              onFork={onFork}
+              onOpenWorktree={onOpenWorktree}
+              onPauseTime={onPauseTime}
+              onResumeTime={onResumeTime}
+              onToast={onToast}
+              onSetTask={onSetTask}
+              onOpenFile={(target) => folder && filePanels.open(folder, target)}
+            />
+          </PerfProfiler>
+          {folder && panel && area > 0 && (
+            <FilePanel
+              folder={folder}
+              panel={panel}
+              panels={filePanels}
+              width={panelWidthFor(panel.width, area)}
+              onResize={(width) => filePanels.setWidth(folder, panelWidthFor(width, area))}
+              onToast={onToast}
+            />
+          )}
+        </div>
       ) : (
         <div className="agents-detail-empty">
           <Icon name="terminal" size={26} />
@@ -150,6 +184,8 @@ interface SessionDetailProps {
   onResumeTime: (id: string) => void
   onToast: (message: string) => void
   onSetTask: (id: string, task: SessionTask | null) => void
+  /** A Ctrl+click on a text file in the terminal (file-panel AC 1). */
+  onOpenFile: (target: { path: string; line: number | null; col: number | null }) => void
 }
 
 function SessionDetail({
@@ -168,7 +204,8 @@ function SessionDetail({
   onPauseTime,
   onResumeTime,
   onToast,
-  onSetTask
+  onSetTask,
+  onOpenFile
 }: SessionDetailProps): JSX.Element {
   // Attributed to the worktree it follows; the cwd label, the terminal and
   // "Respawn in" below keep the launch folder (SFWT-11, SFWT-16).
@@ -378,6 +415,7 @@ function SessionDetail({
           undoByte={undoByteFor(agents, session.agent)}
           cwd={session.cwd}
           onToast={onToast}
+          onOpenFile={onOpenFile}
         />
       ) : (
         <div className="agents-detail-stopped">

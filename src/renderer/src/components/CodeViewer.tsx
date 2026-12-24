@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { JSX } from 'react'
+import { revealLine, type PanelReveal } from '../lib/file-panel'
 import { languageForPath, monaco } from '../lib/monaco-setup'
 import './CodeViewer.css'
 
@@ -8,6 +9,11 @@ interface CodeViewerProps {
   path: string
   /** The `text` of a `FileContent` — the viewer never sees the other kinds. */
   text: string
+  /**
+   * A line to scroll to and select, or with a column to put the cursor on,
+   * once per `seq` (file-panel AC 7). A line the file does not have is ignored.
+   */
+  reveal?: PanelReveal | null
 }
 
 /**
@@ -24,7 +30,7 @@ interface CodeViewerProps {
  * restored around the edit — cheap, and it survives a content replacement of
  * any size.
  */
-export function CodeViewer({ path, text }: CodeViewerProps): JSX.Element {
+export function CodeViewer({ path, text, reveal = null }: CodeViewerProps): JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
 
@@ -69,6 +75,26 @@ export function CodeViewer({ path, text }: CodeViewerProps): JSX.Element {
     const model = editorRef.current?.getModel()
     if (model) monaco.editor.setModelLanguage(model, languageForPath(path))
   }, [path])
+
+  // After the text effect above, so the line is looked for in the current text.
+  const revealSeq = reveal?.seq ?? null
+  useEffect(() => {
+    const editor = editorRef.current
+    const model = editor?.getModel()
+    if (!editor || !model || !reveal) return
+    const line = revealLine(reveal.line, model.getLineCount())
+    if (line === null) return
+    const col =
+      reveal.col !== null ? Math.min(Math.max(1, reveal.col), model.getLineMaxColumn(line)) : null
+    editor.setSelection(
+      col === null
+        ? new monaco.Selection(line, 1, line, model.getLineMaxColumn(line))
+        : new monaco.Selection(line, col, line, col)
+    )
+    editor.revealLineInCenter(line)
+    // Only a new click moves the view; a re-render with the same reveal does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealSeq])
 
   return (
     <div className="code-viewer">
