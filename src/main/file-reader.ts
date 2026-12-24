@@ -51,6 +51,8 @@ async function readFull(full: string): Promise<FileContent> {
     // is what the viewer should show rather than refusing the file (edge case).
     return { kind: 'text', text: bytes.toString('utf8'), size }
   } catch (err) {
+    // Deleted between the two calls.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
     return { kind: 'error', message: err instanceof Error ? err.message : String(err) }
   }
 }

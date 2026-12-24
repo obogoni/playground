@@ -110,6 +110,11 @@ function RenderedDocument({
   // diagrams are still to be drawn.
   const shown = useRef<readonly string[]>([])
   const aim = useRef<{ point: PreviewPoint; reached: number } | null>(null)
+  const drawing = useRef(0)
+  // Where the reader last was, and whether the text changed under a hidden tab:
+  // it has no size, so the point is brought back when it is shown.
+  const last = useRef<PreviewPoint | null>(memory?.previewPoint() ?? null)
+  const missed = useRef(false)
   const [viewing, setViewing] = useState<{ svg: string; from: HTMLElement } | null>(null)
   const [themeTick, setThemeTick] = useState(0)
 
@@ -132,13 +137,16 @@ function RenderedDocument({
     const scroller = scrollerRef.current
     if (!body || !scroller) return
     const first = body.childElementCount === 0
-    const point = first
-      ? (memory?.previewPoint() ?? null)
-      : pointOf(scroller, body, shown.current, aim.current)
+    const hidden = scroller.clientHeight === 0
+    const point =
+      first || hidden ? last.current : pointOf(scroller, body, shown.current, aim.current)
+    holdAnchoring(scroller)
     const holders = replaceBlocks(body, rendered.html, shown.current, rendered.blocks)
     shown.current = rendered.blocks
-    const aimed = point && aimFor(scroller, body, point, rendered.blocks)
-    aim.current = holders.length > 0 ? aimed : null
+    if (hidden) missed.current = true
+    const aimed = point && !hidden ? aimFor(scroller, body, point, rendered.blocks) : null
+    if (holders.length > 0) drawing.current++
+    aim.current = drawing.current > 0 ? aimed : null
 
     const added = holders.map((holder) => {
       const source = rendered.diagrams[Number(holder.dataset.diagram)]
@@ -148,9 +156,12 @@ function RenderedDocument({
       return source
     })
     void diagramDrawer.draw(added).then((results) => {
+      if (results.length === 0) return
+      drawing.current--
       // A newer text may have taken a fence away while it was being drawn.
-      if (results.length === 0 || !body.isConnected) return
+      if (!body.isConnected) return
       const before = pointOf(scroller, body, shown.current, aim.current)
+      holdAnchoring(scroller)
       results.forEach((result, i) => {
         const holder = holders[i]
         if (!holder.isConnected) return
@@ -173,8 +184,9 @@ function RenderedDocument({
         }
       })
       // The drawings are taller than the lines that stood for them.
-      aimFor(scroller, body, before, shown.current)
-      aim.current = null
+      if (scroller.clientHeight === 0) return
+      const aimed = aimFor(scroller, body, before, shown.current)
+      aim.current = drawing.current > 0 ? aimed : null
     })
   }, [rendered, memory])
 
@@ -204,14 +216,29 @@ function RenderedDocument({
     })
   }, [rendered, themeTick])
 
-  // Where the reader is, for when this view comes back (file-panel-watch AC 13).
-  // A hidden tab has no size and says nothing.
+  // Where the reader is, for a text that arrives while the tab is hidden and for
+  // when this view comes back (file-panel-watch AC 13). A hidden tab has no size
+  // and says nothing.
   const remember = useCallback((): void => {
     const body = bodyRef.current
     const scroller = scrollerRef.current
-    if (!memory || !body || !scroller || scroller.clientHeight === 0) return
-    memory.savePreview(pointOf(scroller, body, shown.current, aim.current))
+    if (!body || !scroller || scroller.clientHeight === 0 || missed.current) return
+    last.current = pointOf(scroller, body, shown.current, aim.current)
+    memory?.savePreview(last.current)
   }, [memory])
+
+  useEffect(() => {
+    const body = bodyRef.current
+    const scroller = scrollerRef.current
+    if (!body || !scroller) return
+    const observer = new ResizeObserver(() => {
+      if (!missed.current || scroller.clientHeight === 0) return
+      missed.current = false
+      if (last.current) aimFor(scroller, body, last.current, shown.current)
+    })
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [])
 
   // A tab opened by a link to one of its headings starts there.
   useEffect(() => {
@@ -353,7 +380,9 @@ function replaceBlocks(
   let before: Element | null = body.firstElementChild
   fresh.forEach((element, i) => {
     if (aligned[i] !== -1) {
-      before = old[aligned[i]].nextElementSibling
+      const kept = old[aligned[i]]
+      copyAnchors(element, kept)
+      before = kept.nextElementSibling
       return
     }
     body.insertBefore(element, before)
@@ -363,6 +392,32 @@ function replaceBlocks(
     ...(element.matches('.md-diagram') ? [element as HTMLElement] : []),
     ...element.querySelectorAll<HTMLElement>('.md-diagram')
   ])
+}
+
+/** A kept heading may have a new number: `data-anchor` is no part of what a block is. */
+function copyAnchors(from: Element, to: Element): void {
+  const anchored = (element: Element): Element[] => [
+    ...(element.matches('[data-anchor]') ? [element] : []),
+    ...element.querySelectorAll('[data-anchor]')
+  ]
+  const targets = anchored(to)
+  anchored(from).forEach((element, i) =>
+    targets[i]?.setAttribute('data-anchor', element.getAttribute('data-anchor') ?? '')
+  )
+}
+
+/**
+ * Keeps the browser's own scroll anchoring out of a change this view answers
+ * for itself; two would fight. It is back on the next frame: it is what holds
+ * the reading point when the panel or the window changes width.
+ */
+function holdAnchoring(scroller: HTMLElement): void {
+  scroller.style.overflowAnchor = 'none'
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      scroller.style.overflowAnchor = ''
+    })
+  )
 }
 
 /** How far the top edge of `element` is below the top of the view. */

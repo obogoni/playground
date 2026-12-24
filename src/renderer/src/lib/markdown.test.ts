@@ -186,8 +186,10 @@ describe('renderDocument (markdown-view S1–S3)', () => {
     )
     expect(diagrams).toEqual(['pie\n'])
     expect(blocks[5]).toContain('data-diagram="pie\n"')
-    // Nothing is lost or added between the blocks.
-    expect(blocks.join('').replace('data-diagram="pie\n"', 'data-diagram="0"')).toBe(html)
+    // Nothing is lost or added between the blocks but the anchors, which are numbered.
+    expect(blocks.join('').replace('data-diagram="pie\n"', 'data-diagram="0"')).toBe(
+      html.replace(' data-anchor="t"', '')
+    )
   })
 
   it('C8 draws task items as read-only boxes', () => {

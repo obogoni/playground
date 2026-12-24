@@ -70,7 +70,8 @@ export interface RenderedDocument {
   diagrams: string[]
   /**
    * What each top-level element of `html` says, in order: its HTML, with a
-   * diagram's source in place of its index, which moves when one is added above.
+   * diagram's source in place of its index, which moves when one is added above, and
+   * without the headings' anchors, which are numbered when a heading repeats.
    * Two versions of a document are compared by it (`reading-point`).
    */
   blocks: string[]
@@ -161,7 +162,9 @@ export function renderDocument(source: string): RenderedDocument {
     html: parts.join(''),
     diagrams: env.diagrams,
     blocks: parts.map((part) =>
-      part.replace(/ data-diagram="(\d+)"/g, (_, i) => ` data-diagram="${env.diagrams[Number(i)]}"`)
+      part
+        .replace(/ data-diagram="(\d+)"/g, (_, i) => ` data-diagram="${env.diagrams[Number(i)]}"`)
+        .replace(/ data-anchor="[^"]*"/g, '')
     )
   }
 }

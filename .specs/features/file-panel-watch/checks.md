@@ -43,6 +43,10 @@ Proof: run app | PASS  W4 the offset stays when the block at the top is gone
 Proof: run app | PASS  W4 a version shorter than the offset shows its end
 Proof: run app | PASS  W4 the reading point holds while a new diagram is drawn above it
 Proof: run app | PASS  W4 what the reader folded stays folded
+Proof: run unit | ✓ W4 stays in its section when every section repeats the same headings
+Proof: run unit | ✓ W4 does not guess for a repeated block whose section is gone
+Proof: run app | PASS  W4 a heading that every section repeats keeps its section, and anchors are renumbered
+Proof: run app | PASS  W4 the reading point holds when the panel changes width
 
 **W5** - In a code tab the first visible line stays when lines are added at the end; a version with fewer lines shows its last ones (AC 5)
 Proof: run app | PASS  W5 the first line in view stays when lines are added at the end
@@ -69,6 +73,8 @@ Proof: run app | PASS  W8 closing the last tab stops the watch
 **W9** - A deleted file strikes its tab's name within 1 s and keeps the text at the same reading point (AC 9)
 Proof: run unit | ✓ W9 says a deleted file does not exist, and that it does when it is back
 Proof: run unit | ✓ W9 strikes a missing file and keeps its last content
+Proof: run unit | ✓ W9 looks at the file when its folder is the one that was renamed
+Proof: run unit | ✓ W9 keeps the last content of a file that cannot be read
 Proof: run app | PASS  W9 a deleted file strikes its tab within 1 s and keeps the text and the reading point
 
 **W10** - A file back at the path lifts the strike and shows its content within 1 s, the same text included (AC 10)
@@ -87,6 +93,7 @@ Proof: run app | PASS  W12 Reveal on a struck tab says the file is gone
 **W13** - A tab made active again, and a return to Agents, read the file again and land at the same reading point, in `Preview` and in a code tab (AC 13)
 Proof: run unit | ✓ W13 follows a click once, and later mounts return to the reading point
 Proof: run app | PASS  W13 a tab shown again catches up at its reading point
+Proof: run app | PASS  W13 a change read after the tab was left lands at the reading point too
 Proof: run app | PASS  W13 coming back to Agents catches up at the reading point too
 Proof: run app | PASS  W13 a code tab comes back at the line it was read at
 
@@ -100,6 +107,7 @@ Proof: run app | PASS  W14 the header keeps its height at the widths in between
 Proof: run unit | ✓ W15 drops the labels only when they do not fit with the title cut short
 Proof: run app | PASS  W15 the buttons keep their labels while they fit
 Proof: run app | PASS  W15 without room each button is its icon, with the label as tooltip and name
+Proof: run app | PASS  W15 the labels come back with the buttons of another session
 
 **W16** - 1200 → 600; 756 → 336; a drag to 1000 in 1200 → 780; a drag to 100 → 320 (AC 16)
 Proof: run unit | ✓ C5 starts at half the area and stops a drag at 320 px for the panel and 420 px for the terminal
@@ -113,6 +121,7 @@ Proof: run app | PASS  W17 closing the panel leaves the terminal at the same hei
 ## Not covered
 
 - W7, and every app row on Windows: the app rows ran on Linux, with bash in place of PowerShell. The Windows VM is off.
+- The open watch on Windows: it holds the folder of the file on screen, and NTFS may refuse to rename a folder above it while the tab is shown. To see on Windows: with `docs\x\plan.md` in the active tab, rename `docs`.
 - A real agent writing the file: the script writes, renames and deletes it.
 - AC 13 for another session's folder selected: it goes through the same effect as the return to Agents (`FilePanel`'s `show`), not driven on its own.
 - AC 6 `Too large`: the placeholder is the same code path as `Binary file`; the size rule itself is `file-panel` C2 and C9.
@@ -120,5 +129,11 @@ Proof: run app | PASS  W17 closing the panel leaves the terminal at the same hei
 ## Behaviour worth knowing
 
 - A file written without a pause of 250 ms (a log, for example) is read only when the writes pause: AC 2 as written, "read it once, after the last".
-- When the whole folder is deleted the watch has nothing to stand on: a file created there again shows when the tab is shown again, or on `Reload from Disk`.
+- When the whole folder is deleted or renamed the watch has nothing to stand on: on Linux the tab is struck, on Windows no event says so; a file created there again shows when the tab is shown again, or on `Reload from Disk`.
+- A file that cannot be read (locked by the program writing it) keeps the text on screen and is read once more after 500 ms; `Reload from Disk` shows the error as a toast.
 - `MarkdownView` is shared: a rendered `.md` in the Files direction now keeps its reading point too when its text changes.
+
+## Handoff
+
+- **Dispatched:** one code review with fresh eyes over d747cea..372ce0e, 7 findings. Six are fixed after it, each with its check: repeated headings (W4), the reading point on a width change (W4), a renamed folder (W9, Linux), a file that cannot be read (W9), the labels after another session (W15), a change read after the tab was left (W13). The seventh, a folder rename refused on Windows, is under `## Not covered`. No Verifier round ran on this feature.
+- **Walked:** -

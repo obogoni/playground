@@ -162,8 +162,9 @@ export function updateTab(
 
 /**
  * What a read, or the watch, found on disk for a tab (file-panel-watch AC 1, 6,
- * 9, 10, 13). A missing file strikes the tab and keeps what it showed; anything
- * else is the new content and lifts the strike. The same text gives the same
+ * 9, 10, 13). A missing file strikes the tab and keeps what it showed; one that
+ * cannot be read, locked by whoever writes it, keeps it too; anything else is the
+ * new content and lifts the strike. The same text gives the same
  * panel back, so nothing is drawn again; so does a tab that closed meanwhile.
  */
 export function applyContent(panel: FolderPanel, key: string, content: FileContent): FolderPanel {
@@ -172,7 +173,11 @@ export function applyContent(panel: FolderPanel, key: string, content: FileConte
   const next =
     content.kind === 'missing'
       ? { ...tab, deleted: true, content: tab.content ?? content }
-      : { ...tab, deleted: false, content }
+      : {
+          ...tab,
+          deleted: false,
+          content: content.kind === 'error' ? (tab.content ?? content) : content
+        }
   if (tab.deleted === next.deleted && sameContent(tab.content, next.content)) return panel
   return { ...panel, tabs: panel.tabs.map((t) => (t.key === key ? next : t)) }
 }

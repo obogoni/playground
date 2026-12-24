@@ -101,6 +101,13 @@ describe('applyContent: what the disk says about a tab (file-panel-watch)', () =
     expect(tabOf(unread)).toMatchObject({ deleted: true, content: { kind: 'missing' } })
   })
 
+  it('W9 keeps the last content of a file that cannot be read', () => {
+    const locked = { kind: 'error', message: 'EBUSY' } as const
+    expect(applyContent(shown, key, locked)).toBe(shown)
+    // Nothing to keep: the message is all there is.
+    expect(tabOf(applyContent(opened(PLAN), key, locked))).toMatchObject({ content: locked })
+  })
+
   it('W10 lifts the strike when the file is back, the same text included', () => {
     const gone = applyContent(shown, key, { kind: 'missing' })
     expect(tabOf(applyContent(gone, key, text('one')))).toMatchObject({ deleted: false })

@@ -15,7 +15,9 @@ export interface PanelWatcherDeps {
  * The file's folder is watched, not the file: agents write a temporary file and
  * rename it over the old one, which would orphan a watch on the file itself.
  * Events are filtered by the file's name, case-insensitively, and an event the
- * platform did not name counts. They wait for `BATCH_MS` of quiet, so a burst of
+ * platform did not name counts, as does one that names the folder itself: it was
+ * renamed or deleted, and the file with it (Linux says so, Windows does not).
+ * They wait for `BATCH_MS` of quiet, so a burst of
  * writes is read once, after the last (AC 2); then the file is looked at and one
  * event leaves.
  */
@@ -42,10 +44,12 @@ export class PanelWatcher {
     // With its separator: `C:` alone would name the drive's current folder.
     const folder = path.slice(0, cut)
     const name = path.slice(cut).toLowerCase()
+    const folderName = folder.split(/[\\/]/).at(-2)?.toLowerCase()
     const generation = this.generation
     this.handle = this.deps.watch(folder, { recursive: false }, (changed) => {
       if (generation !== this.generation) return
-      if (changed !== '' && changed.toLowerCase() !== name) return
+      const named = changed.toLowerCase()
+      if (named !== '' && named !== name && named !== folderName) return
       this.cancelBatch?.()
       this.cancelBatch = this.deps.schedule.after(BATCH_MS, () => {
         this.cancelBatch = null

@@ -9,8 +9,9 @@
  * For each block of `next`, the index of the block of `previous` it is, or -1
  * for a new one. Blocks are compared by their text, in order: indices only grow,
  * so the ones kept never have to move. The common start and end are matched
- * first, which is exact for the usual rewrite of one place; what is left between
- * them is matched to the nearest later occurrence.
+ * first, which is all there is to the usual rewrite of one place; between them
+ * the longest common sequence is kept, so a block many sections repeat goes with
+ * its own neighbours.
  */
 export function alignBlocks(previous: readonly string[], next: readonly string[]): number[] {
   const aligned = new Array<number>(next.length).fill(-1)
@@ -28,26 +29,41 @@ export function alignBlocks(previous: readonly string[], next: readonly string[]
     aligned[next.length - 1 - end] = previous.length - 1 - end
     end++
   }
-  const places = new Map<string, number[]>()
-  for (let i = start; i < previous.length - end; i++) {
-    const at = places.get(previous[i])
-    if (at) at.push(i)
-    else places.set(previous[i], [i])
+  const rows = previous.length - end - start
+  const columns = next.length - end - start
+  // Two unrelated documents of thousands of blocks: nothing worth the wait is kept.
+  if (rows * columns > MAX_COMPARED) return aligned
+  const width = columns + 1
+  /** At `row * width + column`: how many blocks can be kept from there to the end. */
+  const kept = new Uint16Array((rows + 1) * width)
+  for (let row = rows - 1; row >= 0; row--) {
+    for (let column = columns - 1; column >= 0; column--) {
+      const at = row * width + column
+      kept[at] =
+        previous[start + row] === next[start + column]
+          ? kept[at + width + 1] + 1
+          : Math.max(kept[at + width], kept[at + 1])
+    }
   }
-  let from = start
-  for (let i = start; i < next.length - end; i++) {
-    const at = places.get(next[i])?.find((place) => place >= from)
-    if (at === undefined) continue
-    aligned[i] = at
-    from = at + 1
+  let row = 0
+  let column = 0
+  while (row < rows && column < columns) {
+    const at = row * width + column
+    if (previous[start + row] === next[start + column]) aligned[start + column++] = start + row++
+    else if (kept[at + width] >= kept[at + 1]) row++
+    else column++
   }
   return aligned
 }
 
+/** Pairs of blocks compared at most: 2,000 changed blocks against 2,000. */
+const MAX_COMPARED = 4_000_000
+
 /**
  * Where the block at `index` of `previous` is in `next`: the block it was kept
- * as, else the nearest one with the same text (it moved), else null: it is gone
- * and the scroll offset stays (AC 4).
+ * as, else the only one with its text (it moved), else null: it is gone and the
+ * scroll offset stays (AC 4). A text that repeats says nothing about which
+ * section it was, so it is never guessed.
  */
 export function landingBlock(
   previous: readonly string[],
@@ -56,12 +72,11 @@ export function landingBlock(
 ): number | null {
   const kept = alignBlocks(previous, next).indexOf(index)
   if (kept !== -1) return kept
-  let nearest: number | null = null
-  next.forEach((block, i) => {
-    if (block !== previous[index]) return
-    if (nearest === null || Math.abs(i - index) < Math.abs(nearest - index)) nearest = i
-  })
-  return nearest
+  const only = (blocks: readonly string[]): number | null => {
+    const at = blocks.indexOf(previous[index])
+    return at !== -1 && at === blocks.lastIndexOf(previous[index]) ? at : null
+  }
+  return only(previous) === null ? null : only(next)
 }
 
 /** The block at the top of a rendered document's view. */

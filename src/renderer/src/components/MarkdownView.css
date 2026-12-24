@@ -16,8 +16,6 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  /* The view keeps the reading point itself (file-panel-watch AC 4); two would fight. */
-  overflow-anchor: none;
 }
 
 /* The theme mapping every drawn diagram reads, in the page and in the viewer. */

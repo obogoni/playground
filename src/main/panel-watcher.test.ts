@@ -144,6 +144,14 @@ describe('PanelWatcher', () => {
     expect(h.emitted).toHaveLength(2)
   })
 
+  it('W9 looks at the file when its folder is the one that was renamed', async () => {
+    const h = harness(() => false)
+    h.watcher.select('C:\\r\\docs\\plan.md')
+    h.handles[0].fire('docs')
+    await h.pass(BATCH_MS)
+    expect(h.emitted).toEqual([{ path: 'C:\\r\\docs\\plan.md', exists: false }])
+  })
+
   it('W8 watches at most one file: the last request wins and null stops', async () => {
     const h = harness()
     h.watcher.select(PLAN)

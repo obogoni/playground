@@ -476,7 +476,7 @@ function HeaderButton({
 /**
  * Whether the header's buttons show only their icons (file-panel-watch AC 14,
  * 15). Measured with the labels on, before the browser paints, whenever the
- * header changes width or any of its parts does.
+ * header changes width or its buttons change.
  */
 function useCompactHeader(): { barRef: (bar: HTMLElement | null) => void; compact: boolean } {
   const [bar, setBar] = useState<HTMLElement | null>(null)
@@ -484,12 +484,25 @@ function useCompactHeader(): { barRef: (bar: HTMLElement | null) => void; compac
 
   useEffect(() => {
     if (!bar) return
-    const observer = new ResizeObserver(() => setCompact(measureCompact(bar)))
-    observer.observe(bar)
-    // The buttons change with the session: it stops, or it can fork.
+    const measure = (): void => setCompact(measureCompact(bar))
+    const resized = new ResizeObserver(measure)
+    resized.observe(bar)
+    // The buttons change with the session: it stops, or it can fork. As icons they
+    // are all one size, so a new set is seen by its names.
+    const changed = new MutationObserver(measure)
     const actions = bar.querySelector('.agents-detail-actions')
-    if (actions) observer.observe(actions)
-    return () => observer.disconnect()
+    if (actions) {
+      changed.observe(actions, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['aria-label']
+      })
+    }
+    return () => {
+      resized.disconnect()
+      changed.disconnect()
+    }
   }, [bar])
 
   return { barRef: setBar, compact }

@@ -26,6 +26,23 @@ describe('landingBlock (AC 4)', () => {
     expect(landingBlock(['-', 'a', '-', 'b', '-'], ['new', '-', 'a', '-', 'b', '-'], 2)).toBe(3)
   })
 
+  it('W4 stays in its section when every section repeats the same headings', () => {
+    const story = (name: string): string =>
+      `## Story ${name}\n\n### Acceptance Criteria\n\n${name} rule\n\n---\n`
+    const old = blocksOf(['A', 'B', 'C'].map(story).join('\n'))
+    const next = blocksOf(['New', 'A', 'B', 'C'].map(story).join('\n'))
+    // Every block of A, B and C is four further down, their numbered anchors aside.
+    expect(old.map((_, i) => landingBlock(old, next, i))).toEqual(old.map((_, i) => i + 4))
+    // One story rewritten above and another below: the one read is still found.
+    const both = blocksOf(['X', 'Y', 'B', 'Z'].map(story).join('\n'))
+    expect([4, 5, 6, 7].map((i) => landingBlock(old, both, i))).toEqual([8, 9, 10, 11])
+  })
+
+  it('W4 does not guess for a repeated block whose section is gone', () => {
+    expect(landingBlock(['a', '-', 'b', '-', 'c'], ['a', '-', 'c'], 3)).not.toBe(0)
+    expect(landingBlock(['x', '-', 'y', '-'], ['-', 'x'], 3)).toBeNull()
+  })
+
   it('W4 finds a diagram, a table and a code block by what they say', () => {
     const doc = '```mermaid\npie\n```\n\n| a |\n| - |\n| 1 |\n\n```ts\nlet a\n```\n'
     // A diagram added above renumbers the others; they are still the same blocks.

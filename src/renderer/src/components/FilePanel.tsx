@@ -166,8 +166,9 @@ export function FilePanel({
   const reload = (tab: PanelTab): void => {
     panels
       .reload(folder, tab.key)
-      .then((there) => {
-        if (!there) onToast(`${tab.path} no longer exists`)
+      .then((content) => {
+        if (content?.kind === 'missing') onToast(`${tab.path} no longer exists`)
+        if (content?.kind === 'error') onToast(content.message)
       })
       .catch((err: unknown) => onToast(err instanceof Error ? err.message : String(err)))
   }

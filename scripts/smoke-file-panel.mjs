@@ -175,13 +175,14 @@ const segment = (name) =>
 /** Counts what the panel asks main for: its reads, and the path it watches. */
 const COUNT = `(() => {
   const { ipcMain } = ${REQUIRE}('electron')
-  globalThis.__asked = { reads: 0, watching: null }
+  globalThis.__asked = { reads: 0, watching: null, delay: 0 }
   for (const channel of ['panel:read', 'panel:watch']) {
     const handler = ipcMain._invokeHandlers.get(channel)
     ipcMain._invokeHandlers.set(channel, (event, req) => {
-      if (channel === 'panel:read') globalThis.__asked.reads++
-      else globalThis.__asked.watching = req.path
-      return handler(event, req)
+      if (channel === 'panel:watch') globalThis.__asked.watching = req.path
+      else globalThis.__asked.reads++
+      if (channel === 'panel:watch' || !globalThis.__asked.delay) return handler(event, req)
+      return new Promise((done) => setTimeout(done, globalThis.__asked.delay)).then(() => handler(event, req))
     })
   }
   return true
@@ -211,8 +212,8 @@ const header = () =>
     const buttons = [...bar.querySelectorAll('.agents-detail-btn')]
     return {
       height: bar.getBoundingClientRect().height,
-      terminal: Math.round(pane.getBoundingClientRect().width),
-      terminalTop: pane.getBoundingClientRect().top,
+      terminal: Math.round(pane?.getBoundingClientRect().width),
+      terminalTop: pane?.getBoundingClientRect().top,
       fits: bar.scrollWidth <= bar.clientWidth,
       title: Math.round(bar.querySelector('.agents-detail-title').getBoundingClientRect().width),
       labels: buttons.map((b) => b.querySelector('.agents-detail-btn-label').getBoundingClientRect().width > 0),
@@ -389,8 +390,63 @@ try {
   )
   check('W4 what the reader folded stays folded', onRich.folded && seen.folded)
 
+  // Every story has the same headings, numbered by their anchors.
+  const story = (name) =>
+    `## Story ${name}\n\n### Criteria\n\n${lines(20, `${name} line`).join('\n\n')}\n\n`
+  const stories = (...names) => `# Spec\n\n${names.map(story).join('')}`
+  write('docs/plan.md', stories('A', 'B', 'C'))
+  await panelWhen((p) => p.text.includes('Story C'), 3000)
+  await q(`(() => {
+    const scroller = document.querySelector('.file-panel-doc:not([hidden]) .markdown-view-scroller')
+    const body = scroller.querySelector('.markdown-doc')
+    const at = [...body.children].filter((e) => e.textContent === 'Criteria')[1]
+    at.dataset.mark = 'read'
+    scroller.scrollTop += at.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 4
+  })()`)
+  await sleep(100)
+  write('docs/plan.md', stories('New', 'A', 'B', 'C', 'D'))
+  await panelWhen((p) => p.text.includes('Story D'), 3000)
+  await sleep(100)
+  const repeated = await q(`(() => {
+    const scroller = document.querySelector('.file-panel-doc:not([hidden]) .markdown-view-scroller')
+    const at = scroller.querySelector('[data-mark=read]')
+    return {
+      offset: Math.round(at.getBoundingClientRect().top - scroller.getBoundingClientRect().top),
+      after: at.nextElementSibling.textContent,
+      anchors: [...scroller.querySelectorAll('h3')].map((e) => e.dataset.anchor).join(' ')
+    }
+  })()`)
+  check(
+    'W4 a heading that every section repeats keeps its section, and anchors are renumbered',
+    repeated.offset === -4 &&
+      repeated.after.startsWith('B line') &&
+      repeated.anchors === 'criteria criteria-1 criteria-2 criteria-3 criteria-4',
+    JSON.stringify(repeated)
+  )
+
+  const prose = 'A paragraph that is long enough to wrap onto more lines when narrow. '.repeat(6)
+  write(
+    'docs/plan.md',
+    PLAN.replaceAll(/^Before \d+$/gm, (line) => `${line} ${prose}`)
+  )
+  await panelWhen((p) => p.text.includes(prose), 3000)
+  await sleep(200)
+  await scrollTo(FINDINGS)
+  await sleep(200)
+  const wide = await panel()
+  const right = await q(`document.querySelector('.agents-split').getBoundingClientRect().right`)
+  await dragEdge(right - 330)
+  await sleep(200)
+  seen = await panel()
+  check(
+    'W4 the reading point holds when the panel changes width',
+    seen.width < wide.width && seen.scrollTop > wide.scrollTop && seen.top.text === FINDINGS,
+    `${wide.width} then ${seen.width} px wide, at ${seen.top.text}`
+  )
+  await dragEdge(right - wide.width)
+
   write('docs/plan.md', PLAN)
-  await panelWhen((p) => p.drawn === 0, 3000)
+  await panelWhen((p) => !p.text.includes(prose), 3000)
   await sleep(400)
   let reads = (await asked()).reads
   for (let i = 0; i < 5; i++) {
@@ -490,6 +546,25 @@ try {
       Math.abs(seen.top.offset - before.top.offset) <= 1,
     JSON.stringify(seen.top)
   )
+  // The change is found, and the reader leaves before it is read.
+  await main.evaluate('globalThis.__asked.delay = 500')
+  reads = (await asked()).reads
+  write('docs/plan.md', PLAN.replace('Before 30', 'Before 30\n\nRead late\n\nand more'))
+  await until(async () => (await asked()).reads > reads, 'the late read')
+  await tab('a.ts')
+  await sleep(800)
+  await main.evaluate('globalThis.__asked.delay = 0')
+  await tab('plan.md')
+  await panelWhen((p) => p.active === 'plan.md' && p.text.includes('Read late'))
+  await sleep(150)
+  seen = await panel()
+  check(
+    'W13 a change read after the tab was left lands at the reading point too',
+    seen.text.includes('Read late') &&
+      seen.top.text === FINDINGS &&
+      Math.abs(seen.top.offset - before.top.offset) <= 1,
+    JSON.stringify(seen.top)
+  )
   await segment('Files')
   await until(async () => (await asked()).watching === null, 'the watch to stop')
   check('W8 leaving Agents stops the watch', (await asked()).watching === null)
@@ -559,7 +634,7 @@ try {
     const { ipcMain } = ${REQUIRE}('electron')
     const list = ipcMain._invokeHandlers.get('sessions:list')
     ipcMain._invokeHandlers.set('sessions:list', async (...args) =>
-      (await list(...args)).map((s) => ({ ...s, forkable: true, title: 'A session title that is longer than any header has room for' })))
+      (await list(...args)).map((s) => ({ ...s, forkable: true, ...globalThis.__session, title: 'A session title that is longer than any header has room for' })))
   })()`)
   await q(
     `window.api.invoke('sessions:set-task', { id: ${JSON.stringify(sessionId)}, task: null })`
@@ -608,6 +683,32 @@ try {
     bar.terminal >= 420 && seen.width >= 320 && same(bar),
     `${bar.terminal} and ${seen.width} px`
   )
+  // Another session's buttons are as many icons, and longer names.
+  await size(1700)
+  const edge = await q(`document.querySelector('.agents-split').getBoundingClientRect().left`)
+  const swap = async (session, name) => {
+    await main.evaluate(`globalThis.__session = ${JSON.stringify(session)}`)
+    await q(
+      `window.api.invoke('sessions:set-task', { id: ${JSON.stringify(sessionId)}, task: null })`
+    )
+    await until(async () => (await header()).names.includes(name), name)
+    await sleep(60)
+    return (await header()).labels.every(Boolean)
+  }
+  const swaps = []
+  for (let width = 760; width >= 640; width -= 10) {
+    await dragEdge(edge + width)
+    const running = (await header()).labels.every(Boolean)
+    const stopped = await swap({ status: 'exited', forkable: false }, 'Remove')
+    swaps.push([running, stopped, await swap({}, 'Fork')])
+  }
+  check(
+    'W15 the labels come back with the buttons of another session',
+    swaps.every(([running, , back]) => running === back) &&
+      swaps.some(([running, stopped]) => running && !stopped),
+    swaps.map((s) => s.map(Number).join('')).join(' ')
+  )
+  await size(1100)
   await dragEdge(5000)
   seen = await panel()
   check('W16 a drag stops where the panel keeps 320 px', seen.width === 320, `${seen.width} px`)

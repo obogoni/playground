@@ -19,6 +19,9 @@ import {
 } from './file-panel'
 import { useLatestCallback } from './use-latest-callback'
 
+/** How long a file that could not be read is left alone before the second try. */
+const LOCKED_RETRY_MS = 500
+
 /** The file panels of every work folder, with what the Agents direction does to them. */
 export interface UseFilePanels {
   panelFor(folder: string): FolderPanel | undefined
@@ -29,10 +32,11 @@ export interface UseFilePanels {
   closeOthers(folder: string, key: string): void
   setView(folder: string, key: string, view: 'preview' | 'source'): void
   /**
-   * `Reload from Disk` (AC 20). Answers whether the file is still there: a gone
-   * one keeps its content, and the panel says so (file-panel-watch AC 11).
+   * `Reload from Disk` (AC 20). Answers what the disk said, or null for a tab that
+   * closed: a file that is gone or cannot be read keeps its content, and the
+   * panel says so (file-panel-watch AC 11).
    */
-  reload(folder: string, key: string): Promise<boolean>
+  reload(folder: string, key: string): Promise<FileContent | null>
   /**
    * The folder whose panel is on screen, or null when none is: its active tab is
    * the one file watched, and is read again on every show (file-panel-watch AC 8, 13).
@@ -135,7 +139,13 @@ export function useFilePanels(): UseFilePanels {
   const onChanged = useLatestCallback(({ path, exists }: PanelChanged) => {
     if (shown === null || watchedKey === null || path !== watchedPath) return
     if (exists) {
-      void read(shown, watchedKey, path)
+      const [folder, key] = [shown, watchedKey]
+      void read(folder, key, path).then(async (content) => {
+        // Locked by whoever is writing it: once more, when the write is over.
+        if (content.kind !== 'error') return
+        await new Promise((resolve) => setTimeout(resolve, LOCKED_RETRY_MS))
+        await read(folder, key, path)
+      })
       return
     }
     look(shown, watchedKey)
@@ -153,7 +163,7 @@ export function useFilePanels(): UseFilePanels {
       setView: (folder, key, view) => change(folder, (panel) => updateTab(panel, key, { view })),
       reload: async (folder, key) => {
         const tab = panelOf(panels, folder)?.tabs.find((t) => t.key === key)
-        return !tab || (await read(folder, key, tab.path)).kind !== 'missing'
+        return tab ? read(folder, key, tab.path) : null
       },
       show: setShown,
       setWidth: (folder, width) => change(folder, (panel) => ({ ...panel, width })),
