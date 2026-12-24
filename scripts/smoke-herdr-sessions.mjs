@@ -284,8 +284,28 @@ async function connect(port, pick) {
           console.log('DIAG FAIL wc ' + (await m.evaluate(`JSON.stringify(${MAIN}.webContents.getAllWebContents().map((w) => [w.getURL(), w.isCrashed(), w.getOSProcessId(), w.isLoading()]))`)))
           console.log('DIAG FAIL metrics ' + (await m.evaluate(`JSON.stringify(${MAIN}.app.getAppMetrics().map((x) => [x.type, x.pid, x.name]))`)))
         } catch (err) { console.log('DIAG FAIL main ' + err.message) }
-        console.log('DIAG FAIL free ' + spawnSync('sh', ['-c', 'free -m | tr "\\n" " "; df -m /tmp /dev/shm | tr "\\n" " "; cat /proc/sys/kernel/core_pattern; cat /proc/loadavg; sudo dmesg | tail -12'], { encoding: 'utf8' }).stdout.split('\n').join('\nDIAG FAIL '))
-        console.log('DIAG FAIL raw ' + (globalThis.__raw ?? '').split('\n').join('\nDIAG FAIL '))
+        try {
+          const m = await connect(globalThis.__app.inspect, () => true)
+          const metrics = JSON.parse(await m.evaluate(`JSON.stringify(${MAIN}.app.getAppMetrics().map((x) => [x.type, x.pid]))`))
+          for (const [type, pid] of metrics) {
+            const cpu = () => readFileSync(`/proc/${pid}/stat`, 'utf8').split(' ').slice(13, 15).join('+')
+            const a = cpu()
+            await sleep(1000)
+            const threads = spawnSync('sh', ['-c', `for t in /proc/${pid}/task/*; do echo "$(cat $t/comm):$(cut -d' ' -f3 $t/stat):$(sudo cat $t/wchan)"; done | sort | uniq -c | tr '\\n' ' '`], { encoding: 'utf8' }).stdout
+            console.log(`DIAG FAIL ${type} ${pid} cpu ${a} then ${cpu()} :: ${threads.slice(0, 700)}`)
+          }
+          const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
+          const w = new WebSocket(list.find((t) => t.type === 'page').webSocketDebuggerUrl)
+          w.addEventListener('message', (e) => {
+            const x = JSON.parse(e.data)
+            if (x.method === 'Debugger.scriptParsed') return
+            console.log('DIAG FAIL dbg ' + (x.method === 'Debugger.paused' ? x.params.callFrames.map((f) => `${f.functionName}@${f.url.split('/').pop()}:${f.location.lineNumber}:${f.location.columnNumber}`).join(' < ') : e.data.slice(0, 200)))
+          })
+          await new Promise((r) => w.addEventListener('open', r))
+          w.send('{"id":1,"method":"Debugger.enable"}')
+          w.send('{"id":2,"method":"Debugger.pause"}')
+          await sleep(4000)
+        } catch (err) { console.log('DIAG FAIL extra ' + err.message) }
         process.exit(3)
       }, 20_000).unref()
     })
@@ -318,6 +338,7 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
     ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
     ...(place.ownProfile ? [] : [`--user-data-dir=${place.userData}`]),
     `--remote-debugging-port=${port}`,
+    ...(process.env.SMOKE_FLAGS ? process.env.SMOKE_FLAGS.split(' ') : []),
     '--disable-component-update',
     '--disable-background-networking'
   ]
