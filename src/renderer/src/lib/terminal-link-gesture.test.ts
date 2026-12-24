@@ -32,10 +32,19 @@ describe('linkGestureOnMouseDown (LINK-14, LINK-15, LINK-16)', () => {
     ['right button', { button: 2 }],
     ['middle button', { button: 1 }],
     ['Alt held', { altKey: true }],
-    ['Shift held', { shiftKey: true }],
-    ['Meta held', { metaKey: true }]
+    ['Meta held', { metaKey: true }],
+    ['Shift and Alt held', { shiftKey: true, altKey: true }]
   ])('passes when %s', (_label, overrides) => {
     expect(linkGestureOnMouseDown({ ...ctrlClick, ...overrides }, hit)).toBe('pass')
+  })
+
+  // file-panel AC 8: Shift+Ctrl was the agent's; now it opens with the system app.
+  it('C8 intercepts Shift+Ctrl over a link as external', () => {
+    expect(linkGestureOnMouseDown({ ...ctrlClick, shiftKey: true }, hit)).toBe('external')
+  })
+
+  it('C8 passes Shift+Ctrl over nothing to the agent', () => {
+    expect(linkGestureOnMouseDown({ ...ctrlClick, shiftKey: true }, null)).toBe('pass')
   })
 })
 

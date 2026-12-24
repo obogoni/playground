@@ -28,11 +28,7 @@ export class LinkOpener {
 
   /** `~/` → home, relative → against cwd; null unless the result is absolute (LINK-12, LINK-29). */
   resolveCandidate(cwd: string, pathText: string): string | null {
-    const expanded = /^~[\\/]/.test(pathText)
-      ? path.join(this.deps.homedir(), pathText.slice(2))
-      : pathText
-    const resolved = path.isAbsolute(expanded) ? path.normalize(expanded) : path.join(cwd, expanded)
-    return path.isAbsolute(resolved) ? resolved : null
+    return resolvePrinted(this.deps.homedir(), cwd, pathText)
   }
 
   async probe(cwd: string, paths: string[]): Promise<ProbeResult[]> {
@@ -87,24 +83,10 @@ export class LinkOpener {
    * other scheme; a `#L10C5` fragment or `:line:col` suffix is dropped (LINK-09).
    */
   async openFileUrl(url: string): Promise<LaunchResult> {
-    let parsed: URL
-    try {
-      parsed = new URL(url)
-    } catch {
-      return { ok: false, error: `Only local file links open here — ${url}` }
-    }
-    if (parsed.protocol !== 'file:' || (parsed.hostname && parsed.hostname !== 'localhost')) {
-      return { ok: false, error: `Only local file links open here — ${url}` }
-    }
-    parsed.hash = ''
-    parsed.search = ''
-    let absolutePath: string
-    try {
-      absolutePath = fileURLToPath(parsed, { windows: true }).replace(/(?::\d+){1,2}$/, '')
-    } catch {
-      return { ok: false, error: `Only local file links open here — ${url}` }
-    }
-    return this.openAbsolute(path.normalize(absolutePath))
+    const local = localFileOfUrl(url)
+    return local
+      ? this.openAbsolute(local.path)
+      : { ok: false, error: `Only local file links open here — ${url}` }
   }
 
   /** Directory → Explorer; file → default app or the chooser (LINK-09..11, LINK-13). */
@@ -137,4 +119,45 @@ export class LinkOpener {
       return 'missing'
     }
   }
+}
+
+/** `~/` → home, relative → against cwd; null unless the result is absolute (LINK-12, LINK-29). */
+export function resolvePrinted(homedir: string, cwd: string, pathText: string): string | null {
+  const expanded = /^~[\\/]/.test(pathText) ? path.join(homedir, pathText.slice(2)) : pathText
+  const resolved = path.isAbsolute(expanded) ? path.normalize(expanded) : path.join(cwd, expanded)
+  return path.isAbsolute(resolved) ? resolved : null
+}
+
+/**
+ * The local path an OSC 8 `file:` URL names, with the line and column it
+ * points at: a `:line[:col]` suffix or a `#L10C5` fragment (LINK-21, file-panel
+ * AC 7). Null for any other scheme, a UNC host, or a URL with no drive path.
+ */
+export function localFileOfUrl(
+  url: string
+): { path: string; line: number | null; col: number | null } | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'file:' || (parsed.hostname && parsed.hostname !== 'localhost')) {
+    return null
+  }
+  const fragment = /^#L(\d+)(?:C(\d+))?$/i.exec(parsed.hash)
+  parsed.hash = ''
+  parsed.search = ''
+  let absolutePath: string
+  try {
+    absolutePath = fileURLToPath(parsed, { windows: true })
+  } catch {
+    return null
+  }
+  const suffix = /((?::\d+){1,2})$/.exec(absolutePath)
+  const numbers = suffix ? suffix[1].slice(1).split(':').map(Number) : []
+  if (suffix) absolutePath = absolutePath.slice(0, -suffix[1].length)
+  const line = numbers[0] ?? (fragment ? Number(fragment[1]) : null)
+  const col = numbers[1] ?? (fragment?.[2] !== undefined ? Number(fragment[2]) : null)
+  return { path: path.normalize(absolutePath), line, col }
 }
