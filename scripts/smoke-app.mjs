@@ -185,6 +185,19 @@ export async function launch(place, extraEnv = {}) {
   )
   const exited = new Promise((resolve) => child.once('exit', resolve))
   const close = async () => {
+    // `app.exit` is not a Quit: herdr-core's sessions would outlive the app, and
+    // Windows does not remove a folder that one of them runs in.
+    await page
+      ?.evaluate(
+        `(async () => {
+          const running = async () =>
+            (await window.api.invoke('sessions:list')).filter((s) => s.status === 'running')
+          for (const { id } of await running()) await window.api.invoke('sessions:stop', { id })
+          for (let i = 0; i < 50 && (await running()).length; i++)
+            await new Promise((r) => setTimeout(r, 100))
+        })()`
+      )
+      .catch(() => {})
     // `app.exit` skips the quit dialog; the PTY host dies with its parent.
     await main
       ?.evaluate(`setTimeout(() => ${REQUIRE}('electron').app.exit(0), 50), true`)
@@ -195,7 +208,7 @@ export async function launch(place, extraEnv = {}) {
     await Promise.race([exited, sleep(5000)])
     if (child.exitCode === null) child.kill()
     await Promise.race([exited, sleep(5000)])
-    // `app.exit` is not a Quit: herdr-core and its sessions would outlive the app.
+    // herdr-core itself stays, with no session.
     if (!WINDOWS) endAllOf(place.home)
     if (process.env.SMOKE_KEEP) console.log(`kept ${place.home}`)
     // Windows holds a watched folder for a moment after its process ends.
