@@ -300,7 +300,10 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
   child.stderr.on('data', keep)
   const exited = new Promise((resolve) => child.on('exit', (code, sig) => resolve(sig ?? code)))
   const page = await connect(port, (t) => t.type === 'page')
-  await until(() => page.evaluate('document.readyState === "complete" && !!window.api'))
+  // Rendered, so not the blank page a window starts with.
+  await until(() =>
+    page.evaluate('!!window.api && document.getElementById("root")?.childElementCount > 0')
+  )
   await page.evaluate(`(() => {
     window.__ev = []
     for (const ch of ['session:data', 'session:exit', 'session:status', 'session:notice',
@@ -752,6 +755,13 @@ const SCENARIOS = {
         .filter((l) => l.includes('resized'))
         .map((l) => l.slice(15))
     const before = sizes()
+    // In a narrow window the session's header wraps, which takes a row or gives
+    // it back. No other size may show up.
+    const [cols, rows] = before.at(-1).split('x').map(Number)
+    const other = (size) => {
+      const [c, r] = size.split('x').map(Number)
+      return c !== cols || Math.abs(r - rows) > 1
+    }
     await crash(app)
     await sleep(1500)
     const closed = sizes().slice(before.length)
@@ -759,14 +769,15 @@ const SCENARIOS = {
     app = await launch(place)
     await app.open(a.view.id)
     const after = sizes().slice(before.length)
-    check('and neither does opening it again (HCS-04)', !after.length, after.join())
+    check('and neither does opening it again (HCS-04)', !after.some(other), after.join())
     // Its own first size is the pane's too, so nothing it prints first is written twice.
     const b = await startClaude(place, app)
     await app.open(b.view.id)
     await app.type(b.view.id, 'size')
     const out = () => readFileSync(join(place.agents, `${b.agent.pid}.out`), 'utf8')
     await until(() => out().includes(' size '))
-    check('a new session starts at the size of the pane', !out().includes('resized'), out().trim())
+    const told = [...out().matchAll(/(?:in|resized|size) (\S+)/g)].map((m) => m[1])
+    check('a new session starts at the size of the pane', !told.some(other), told.join())
     await crash(app)
 
     const slow = slowFonts(1500)
@@ -774,14 +785,14 @@ const SCENARIOS = {
       app = await launch(place, { ELECTRON_RENDERER_URL: await slow.url })
       await app.open(a.view.id)
       await sleep(2500)
-      const [pane, rows] = await app.page
+      const [pane, used] = await app.page
         .evaluate(`['.terminal-host', '.terminal-host .xterm-screen']
         .map((s) => document.querySelector(s).getBoundingClientRect().height)`)
-      const told = sizes().slice(before.length + closed.length + after.length)
+      const late = sizes().slice(before.length + closed.length + after.length)
       check(
         'a font that arrives late changes no size, and every row fits the pane',
-        slow.served() > 0 && !told.length && rows <= pane && rows > pane - 40,
-        `${rows} px of rows in ${pane} px${told.length ? `, told ${told.join()}` : ''}`
+        slow.served() > 0 && !late.some(other) && used <= pane && used > pane - 40,
+        `${used} px of rows in ${pane} px${late.length ? `, told ${late.join()}` : ''}`
       )
       await app.shot('late-font')
       return app
