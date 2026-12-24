@@ -8,7 +8,7 @@
  *      xvfb-run -a node scripts/smoke-herdr-sessions.mjs [scenario...]
  *      node scripts/smoke-herdr-sessions.mjs [scenario...]                on Windows
  * Scenarios (all of them without arguments, one after the other):
- *      crash quit profiles fallback port core lost switch refused
+ *      crash reopen quit profiles fallback port core lost switch refused
  *      signal (Linux only)  logoff (Windows only)  update updatequit (SMOKE_UPDATE)
  * Env: SMOKE_EXE=<packaged app> runs that instead of the dev build;
  *      SMOKE_OLD_HC=<dir with herdr-core and hc.json> is needed by `switch`;
@@ -38,7 +38,7 @@ import {
 import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { basename, delimiter, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electron from 'electron'
 
@@ -269,7 +269,8 @@ async function connect(port, pick) {
 /** Electron's own modules, from an expression evaluated in the main process. */
 const MAIN = `process.getBuiltinModule('module').createRequire(${JSON.stringify(ROOT + '/')})('electron')`
 
-let nextPort = Number(process.env.SMOKE_PORT) || 9500 + (process.pid % 400) * 2
+// Clear of 10080, which fetch refuses.
+let nextPort = Number(process.env.SMOKE_PORT) || 11000 + (process.pid % 400) * 20
 
 async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
   const port = nextPort++
@@ -339,6 +340,17 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
         const rail = () => [...document.querySelectorAll('.session-rail-list [role=option]')]
         for (let i = 0; i < 200 && !rail().length; i++) await wait(50)
         let rows = rail()
+        if (rows.some((r) => r.getAttribute('aria-selected') === 'true') && has()) return true
+        // The pane that opens with the app is filled before anyone listens here:
+        // leave the view and come back, and it is filled again.
+        const view = (name) =>
+          [...document.querySelectorAll('header button')].find((b) => b.innerText.trim() === name)
+        view('Tree').click()
+        await wait(300)
+        view('Agents').click()
+        await wait(300)
+        rows = rail()
+        for (let i = 0; i < 10 && !has(); i++) await wait(50)
         if (rows.some((r) => r.getAttribute('aria-selected') === 'true') && has()) return true
         // A pane can take long to lay out on a busy machine, hence the second, slower round.
         for (const tries of [20, 100]) {
@@ -475,6 +487,33 @@ const periods = (place) => {
         .filter(Boolean)
         .map((l) => JSON.parse(l))
     : []
+}
+
+/** The built page over HTTP, as `npm run dev` serves it, with fonts that take `ms`. */
+function slowFonts(ms) {
+  let served = 0
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }
+  const server = createHttpServer(async (req, res) => {
+    const path = new URL(req.url, 'http://x').pathname
+    const file = join(ROOT, 'out', 'renderer', path === '/' ? 'index.html' : path)
+    if (!existsSync(file)) return void res.writeHead(404).end()
+    if (/\.woff2?$/.test(file)) {
+      await sleep(ms)
+      served++
+    }
+    res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' })
+    createReadStream(file).pipe(res)
+  })
+  return {
+    url: new Promise((resolve) =>
+      server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}/`))
+    ),
+    served: () => served,
+    close: () => {
+      server.close()
+      server.closeAllConnections()
+    }
+  }
 }
 
 const SCENARIOS = {
@@ -691,6 +730,61 @@ const SCENARIOS = {
       (await app.one(a.view.id))?.status === 'running' && agentsOf(place).length === 1
     )
     return app
+  },
+
+  /**
+   * What a full-screen agent shows after a reopen. Claude Code writes its screen
+   * again at every new size, so a size nobody asked for repeats its history, and
+   * a pane measured before its font arrives hides its prompt.
+   */
+  async reopen(place) {
+    let app = await launch(place)
+    const a = await startClaude(place, app)
+    await app.open(a.view.id)
+    await app.type(a.view.id, 'burst 100')
+    await until(() => written(place, a.agent.pid) >= 101)
+    const sizes = () =>
+      readFileSync(join(place.agents, `${a.agent.pid}.out`), 'utf8')
+        .split('\n')
+        .filter((l) => l.includes('resized'))
+        .map((l) => l.slice(15))
+    const before = sizes()
+    await crash(app)
+    await sleep(1500)
+    const closed = sizes().slice(before.length)
+    check('losing the app gives the agent no new size (HCS-04)', !closed.length, closed.join())
+    app = await launch(place)
+    await app.open(a.view.id)
+    const after = sizes().slice(before.length)
+    check('and neither does opening it again (HCS-04)', !after.length, after.join())
+    // Its own first size is the pane's too, so nothing it prints first is written twice.
+    const b = await startClaude(place, app)
+    await app.open(b.view.id)
+    await app.type(b.view.id, 'size')
+    const out = () => readFileSync(join(place.agents, `${b.agent.pid}.out`), 'utf8')
+    await until(() => out().includes(' size '))
+    check('a new session starts at the size of the pane', !out().includes('resized'), out().trim())
+    await crash(app)
+
+    const slow = slowFonts(1500)
+    try {
+      app = await launch(place, { ELECTRON_RENDERER_URL: await slow.url })
+      await app.open(a.view.id)
+      await sleep(2500)
+      const [pane, rows] = await app.page
+        .evaluate(`['.terminal-host', '.terminal-host .xterm-screen']
+        .map((s) => document.querySelector(s).getBoundingClientRect().height)`)
+      const told = sizes().slice(before.length + closed.length + after.length)
+      check(
+        'a font that arrives late changes no size, and every row fits the pane',
+        slow.served() > 0 && !told.length && rows <= pane && rows > pane - 40,
+        `${rows} px of rows in ${pane} px${told.length ? `, told ${told.join()}` : ''}`
+      )
+      await app.shot('late-font')
+      return app
+    } finally {
+      slow.close()
+    }
   },
 
   /** Windows tells the window that the user is logging off (HCS-20). */
