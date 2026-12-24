@@ -1,11 +1,8 @@
-// @vitest-environment jsdom
-import createDOMPurify from 'dompurify'
 import { describe, expect, it } from 'vitest'
 import {
   createDiagramDrawer,
   diagramErrorText,
   loadDiagramRenderer,
-  SANITIZE_CONFIG,
   svgNaturalSize,
   type DiagramRenderer
 } from './diagram'
@@ -13,6 +10,16 @@ import { renderDocument } from './markdown'
 
 const FLOWCHART = 'flowchart LR\n  A[Start] --> B{Ok?}\n  B -- yes --> C[Done]\n'
 const SEQUENCE = 'sequenceDiagram\n  Alice->>Bob: hi\n  Bob-->>Alice: hello\n'
+
+/**
+ * The real `pele` behind the app's own loader, with nothing cleaning what it
+ * draws: DOMPurify needs a browser, so what it removes is proven in the real
+ * app by `scripts/smoke-markdown-diagrams.mjs` (AD-074).
+ */
+async function peleOnly(): Promise<DiagramRenderer> {
+  const { render } = await loadDiagramRenderer()
+  return { render, sanitize: (svg) => svg }
+}
 
 /** The tag names in an SVG string. */
 function tagNames(svg: string): string[] {
@@ -24,7 +31,7 @@ describe('diagram drawing (AC 9–13)', () => {
     const { diagrams } = renderDocument(
       `# Doc\n\n\`\`\`mermaid\n${FLOWCHART}\`\`\`\n\ntext\n\n\`\`\`mermaid\n${SEQUENCE}\`\`\`\n`
     )
-    const drawn = await createDiagramDrawer(loadDiagramRenderer).draw(diagrams)
+    const drawn = await createDiagramDrawer(peleOnly).draw(diagrams)
 
     expect(drawn).toHaveLength(2)
     for (const result of drawn) {
@@ -39,7 +46,7 @@ describe('diagram drawing (AC 9–13)', () => {
   })
 
   it('C12 keeps the diagram colours as theme variables', async () => {
-    const [drawn] = await createDiagramDrawer(loadDiagramRenderer).draw([FLOWCHART])
+    const [drawn] = await createDiagramDrawer(peleOnly).draw([FLOWCHART])
 
     expect(drawn.ok).toBe(true)
     if (!drawn.ok) return
@@ -53,7 +60,7 @@ describe('diagram drawing (AC 9–13)', () => {
   })
 
   it('C13 reports a broken fence and draws the others', async () => {
-    const drawn = await createDiagramDrawer(loadDiagramRenderer).draw([
+    const drawn = await createDiagramDrawer(peleOnly).draw([
       FLOWCHART,
       'flowchart LR\n  A --> \n',
       SEQUENCE
@@ -96,34 +103,6 @@ describe('diagram drawing (AC 9–13)', () => {
   })
 })
 
-describe('diagram sanitizing (Landing 2)', () => {
-  it('C18 strips scripts, foreign content, links and handlers from a diagram', () => {
-    const purify = createDOMPurify(window)
-    const hostile =
-      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)" style="--pele-bg:#fff;color:var(--pele-fg)">' +
-      '<script>alert(2)</script>' +
-      '<style>* { background: url(https://evil.example) }</style>' +
-      '<foreignObject><div>html</div></foreignObject>' +
-      '<a href="https://evil.example"><text x="1" y="2">label</text></a>' +
-      '<rect x="0" y="0" width="5" height="5" onclick="alert(3)" fill="var(--_bg)"/>' +
-      '<path d="M0,0L5,5" onmouseover="alert(4)"/>' +
-      '</svg>'
-
-    const clean = purify.sanitize(hostile, SANITIZE_CONFIG) as string
-    const names = tagNames(clean)
-
-    for (const forbidden of ['script', 'style', 'foreignobject', 'a', 'div']) {
-      expect(names).not.toContain(forbidden)
-    }
-    expect(clean).not.toMatch(/\son[a-z]+\s*=/i)
-    expect(clean).not.toContain('alert')
-    expect(clean).not.toContain('evil.example')
-    expect(names).toEqual(expect.arrayContaining(['svg', 'rect', 'path', 'text']))
-    expect(clean).toContain('label')
-    expect(clean).toContain('style="--pele-bg:#fff;color:var(--pele-fg)"')
-  })
-})
-
 describe('svgNaturalSize', () => {
   it('reads the size from width and height, else the viewBox', () => {
     expect(svgNaturalSize('<svg viewBox="0 0 387 77" width="387" height="77">')).toEqual({
@@ -152,19 +131,5 @@ describe('the sanitizer on the drawing path (Landing 2)', () => {
       { ok: true, svg: `<svg data-clean="1">${raw.length}</svg>` }
     ])
     expect(seen).toEqual([raw, raw])
-
-    const real = await loadDiagramRenderer()
-    const clean = real.sanitize(
-      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(2)</script>' +
-        '<style>*{}</style><foreignObject><div>x</div></foreignObject>' +
-        '<a href="https://evil.example"><text>t</text></a><rect onclick="alert(3)"/></svg>'
-    )
-    const names = tagNames(clean)
-    for (const forbidden of ['script', 'style', 'foreignobject', 'a', 'div']) {
-      expect(names).not.toContain(forbidden)
-    }
-    expect(clean).not.toMatch(/\son[a-z]+\s*=/i)
-    expect(clean).not.toContain('evil.example')
-    expect(names).toEqual(expect.arrayContaining(['svg', 'rect', 'text']))
   })
 })
