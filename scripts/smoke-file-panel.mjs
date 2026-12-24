@@ -105,6 +105,8 @@ async function clickRow(row, modifiers = CTRL) {
     while (Math.abs(screen.height / height - Math.round(screen.height / height)) > 0.01) height++
     return { x: screen.left, y: screen.top, height }
   })()`)
+  const facts = () => q(`(() => { const t = document.querySelector('.terminal-pane .xterm-helper-textarea'); const s = document.querySelector('.terminal-pane .xterm-screen').getBoundingClientRect(); return [t.style.top, t.style.height, t.style.left, s.top, s.height, s.width, document.querySelector('.terminal-pane').innerText.slice(0, 200)] })()`)
+  console.log('DBG cell', row, JSON.stringify(cell), JSON.stringify(await facts()))
   await mouse(cell.x + 30, cell.y + cell.height * (row + 0.5), { modifiers })
 }
 
@@ -292,6 +294,16 @@ try {
   if (!WINDOWS) {
     await clickRow(ROW.linked)
     seen = await panelWhen((p) => p?.active === 'other.md' && p.text.length > 0)
+    if (!seen) {
+      console.log('DBG missed', await q(`document.querySelector('.toast')?.textContent ?? 'no toast'`))
+      for (let i = 0; i < 3; i++) {
+        await clickRow(ROW.linked - i)
+        await sleep(1500)
+        const now = await panel()
+        console.log('DBG again', ROW.linked - i, now?.active)
+        if (now) await closeAll()
+      }
+    }
     check(
       'C1 a Ctrl+click on a file hyperlink, as Claude Code writes them, opens it',
       seen?.path === at('docs/other.md'),
