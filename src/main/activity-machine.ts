@@ -345,3 +345,11 @@ export function sameView(a: SessionActivity | null, b: SessionActivity | null): 
     a.state === b.state && a.tool === b.tool && a.subagents === b.subagents && a.error === b.error
   )
 }
+
+/**
+ * The state of a session taken back after the app restarted, read from its
+ * transcript (HCS-10). What was pending is unknown, so nothing else is held.
+ */
+export function recoveredState(turn: 'waiting' | 'working'): MachineState {
+  return { ...to(null, turn), mainStopped: turn === 'waiting' }
+}

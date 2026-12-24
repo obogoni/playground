@@ -461,6 +461,8 @@ export function TerminalPane({
       // A host crash has no meaningful exit code: say what happened (PTYH-23).
       if (payload.hostExited) {
         term.write('\r\n\x1b[2m[PTY host exited unexpectedly]\x1b[0m\r\n')
+      } else if (payload.lost) {
+        term.write('\r\n\x1b[2m[herdr-core lost this terminal]\x1b[0m\r\n')
       } else {
         term.write(`\r\n\x1b[2m[shell exited with code ${payload.exitCode}]\x1b[0m\r\n`)
       }

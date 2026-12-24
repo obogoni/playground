@@ -86,6 +86,7 @@ function fakeHooks(settingsPath: string | null = 'C:\\app\\hooks.json'): FakeHoo
     settingsPath,
     // The server publishes both at the same instant, so one never exists without the other.
     taskUrl: settingsPath === null ? null : TASK_URL,
+    port: settingsPath === null ? null : 4000,
     registered: [],
     revoked: [],
     register: (token, sessionId) => {

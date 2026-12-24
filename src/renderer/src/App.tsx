@@ -17,6 +17,7 @@ import { NewWorktreeDialog } from './components/NewWorktreeDialog'
 import { PerfProfiler } from './components/PerfProfiler'
 import type { PickablePreset } from './components/PresetMenu'
 import { RunPresetDialog, type PresetFormPlan } from './components/RunPresetDialog'
+import { HostNotice } from './components/HostNotice'
 import { SessionNotices } from './components/SessionNotices'
 import { SettingsDialog, type SettingsTab } from './components/SettingsDialog'
 import { Sidebar } from './components/Sidebar'
@@ -42,6 +43,7 @@ import { dropCollapsedId, isCollapsed, toggleCollapsedId } from './lib/workspace
 import { filesStateFor } from './lib/files-view'
 import { useFiles } from './lib/use-files'
 import { useGitHubStatus } from './lib/use-github-status'
+import { useHostStatus } from './lib/use-host-status'
 import { usePrLookup } from './lib/use-pr-lookup'
 import { barTargetFor } from './lib/status-bar'
 import { useSessions } from './lib/use-sessions'
@@ -177,6 +179,7 @@ function App(): JSX.Element {
   )
   // The gh chip's state (FPRG-02, 05): a string, so the memoized TopBar keeps its props.
   const gh = useGitHubStatus()
+  const hostStatus = useHostStatus()
 
   // Same reason, and one more: the Files watch follows the direction, so leaving
   // Files has to send `files:watch(null)` instead of racing FilesView's unmount
@@ -540,6 +543,7 @@ function App(): JSX.Element {
         onRefresh={refreshAll}
         onOpenSettings={openSettings}
       />
+      <HostNotice status={hostStatus} />
       <main className="content">
         {ui.direction === 'tree' ? (
           <>

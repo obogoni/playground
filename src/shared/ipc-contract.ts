@@ -30,6 +30,7 @@ import type {
 } from './files'
 import type { CommitLists, GitOp, GitOpResult, SyncState } from './git'
 import type { ProbeResult } from './links'
+import type { HostStatus } from './session-host'
 import type { LoginItemResult, LoginItemState } from './login-item'
 import type { PromptEntry } from './prompt-template'
 import type { AgentPreset, AgentPresetChangeResult, AgentPresetListing } from './agent-presets'
@@ -64,6 +65,8 @@ export interface IpcContract {
   'login-item:get': { req: void; res: LoginItemState }
   /** Register or remove that login item; the state is read back (TRAY-22, TRAY-26). */
   'login-item:set': { req: { enabled: boolean }; res: LoginItemResult }
+  /** Where sessions run; `host:status` pushes the changes (HCS-27). */
+  'host:get-status': { req: void; res: HostStatus }
   'config:get': { req: void; res: AppConfig }
   'config:patch': { req: ConfigPatch; res: AppConfig }
   /** Opens a native folder picker in main; null when cancelled or already registered. */
@@ -374,8 +377,11 @@ export type IpcResponse<C extends IpcChannel> = IpcContract[C]['res']
  */
 export interface IpcEvents {
   'session:data': { id: string; data: string }
-  /** `hostExited`: the PTY host process died under the session (PTYH-22, PTYH-23). */
-  'session:exit': { id: string; exitCode: number; hostExited?: true }
+  /** `hostExited`: the PTY host process died under the session (PTYH-22, PTYH-23).
+   *  `lost`: herdr-core lost the session's terminal (HCS-31). */
+  'session:exit': { id: string; exitCode: number; hostExited?: true; lost?: true }
+  /** Where sessions run changed: herdr-core, or the fallback and why (HCS-27). */
+  'host:status': HostStatus
   'session:status': { id: string; status: SessionStatus; pathMissing: boolean }
   /** What the session's agent is doing, folded from its lifecycle hooks; `null`
    *  clears it back to the plain `running` rendering (ACTV-05). */
