@@ -13,6 +13,7 @@ import {
 } from '../lib/file-panel'
 import type { LinkTarget } from '../lib/markdown-links'
 import { viewerFor } from '../lib/markdown-view'
+import { followAppTheme } from '../lib/monaco-setup'
 import type { UseFilePanels } from '../lib/use-file-panels'
 import { CodeViewer } from './CodeViewer'
 import { FileIcon } from './FileIcon'
@@ -56,6 +57,18 @@ export function FilePanel({
   const rootRef = useRef<HTMLDivElement>(null)
   const [menu, setMenu] = useState<TabMenu | null>(null)
   const active = panel.tabs.find((tab) => tab.key === panel.active) ?? panel.tabs[0]
+
+  // Monaco's theme is global and only the Files direction set it; the panel's
+  // code and Source views follow the app's theme as well.
+  useEffect(() => followAppTheme(), [])
+
+  // AC 13: the active tab is brought into view when the strip scrolls.
+  const activeKey = active?.key
+  useEffect(() => {
+    rootRef.current
+      ?.querySelector('.file-panel-tab.active')
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [activeKey, panel.tabs.length])
 
   // AC 6: every open from the terminal moves the keyboard focus into the document.
   const { focusRequest } = panels
@@ -211,7 +224,18 @@ export function FilePanel({
       </div>
 
       {menu && (
-        <div className="file-tabs-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+        <div
+          className="file-tabs-menu"
+          role="menu"
+          ref={(element) => {
+            // Opened near the window's right or bottom edge, it moves back inside.
+            if (!element) return
+            const box = element.getBoundingClientRect()
+            element.style.left = `${Math.max(4, Math.min(menu.x, innerWidth - box.width - 4))}px`
+            element.style.top = `${Math.max(4, Math.min(menu.y, innerHeight - box.height - 4))}px`
+          }}
+          style={{ left: menu.x, top: menu.y }}
+        >
           {tabMenuItems(panel, menu.key, folder).map((item) => (
             <button
               key={item.id}
