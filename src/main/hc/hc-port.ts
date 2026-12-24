@@ -18,13 +18,14 @@ export const HC_RETRY_MS = 250
 /** Keys typed while the core is away, kept for when it is back. */
 const MAX_BACKLOG_CHARS = 64 * 1024
 /** node-pty's default size, which every session has until its pane is laid out. */
-const INITIAL_SIZE = { cols: 80, rows: 24 }
 
 /** The label that carries a terminal's record (design D2). */
 export const RECORD_LABEL = 'playground'
 
 /** Everything the port asks of the operating system (`hc-process.ts` in production). */
 export interface HcShell {
+  /** The size terminals have while no app shows them, which outlives the app (D15). */
+  size: TerminalSize
   /** Start the core if none runs and open a pipe to it. Rejects with hc's own message. */
   open(): Promise<HcTransport>
   /** Switch the running core, of version `running`, to the shipped build (HCS-23). */
@@ -40,6 +41,11 @@ export interface HcPortDeps {
   log: (line: string, err?: unknown) => void
   /** hc went away and could not be brought back; every terminal was reported lost. */
   onUnavailable: (reason: string) => void
+}
+
+export interface TerminalSize {
+  cols: number
+  rows: number
 }
 
 interface HcTerminal {
@@ -162,16 +168,19 @@ export class HcPort implements PtyPort {
     env?: NodeJS.ProcessEnv,
     record?: TerminalRecord
   ): Promise<PtyHandle> {
+    // The pane's size when it is known, so what the program prints first is not
+    // written again at another one.
+    const size = this.#deps.shell.size
     const { address } = await this.#connection.call<HcTerminal>('terminal.run', {
       argv: [plan.file, ...plan.args],
       cwd: plan.cwd,
       env: programEnv({ ...process.env, ...env }),
-      size: INITIAL_SIZE,
+      size,
       no_parent: true,
       no_notify: true,
       labels: record ? { [RECORD_LABEL]: encodeRecord(record) } : {}
     })
-    const term = this.#track(address, INITIAL_SIZE)
+    const term = this.#track(address, size)
     try {
       await this.#attach(term)
     } catch (err) {
@@ -308,6 +317,7 @@ export class HcPort implements PtyPort {
     const same = term.size.cols === cols && term.size.rows === rows
     const provisional = term.provisional
     term.provisional = false
+    this.#deps.shell.size = { cols, rows }
     if (same) return
     term.size = { cols, rows }
     if (provisional && term.stream) {
@@ -462,13 +472,19 @@ function endOf(terminal: HcTerminal): StreamEnd {
  * The environment an agent had in the PTY host (PTYH-09), minus the variables
  * of an hc terminal the app itself was started from. hc fills in a
  * `TERM_PROGRAM` of its own unless one is given, and Claude Code changes its key
- * handling on it (see `terminal-env.ts`), so it is given blank.
+ * handling on it (see `terminal-env.ts`), so it is given blank. So is
+ * `XDG_CONFIG_HOME`, which means unset, or programs would read the core's (D15).
  */
 export function programEnv(env: NodeJS.ProcessEnv): Record<string, string> {
   const own = Object.fromEntries(
     Object.entries(env).filter(([key, value]) => value !== undefined && !/^HC_/i.test(key))
   )
-  return buildPtyEnv({ TERM_PROGRAM: '', TERM_PROGRAM_VERSION: '', ...own })
+  return buildPtyEnv({
+    TERM_PROGRAM: '',
+    TERM_PROGRAM_VERSION: '',
+    XDG_CONFIG_HOME: '',
+    ...own
+  })
 }
 
 function deliver(term: Term, event: Queued): void {

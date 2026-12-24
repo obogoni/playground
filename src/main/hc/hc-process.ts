@@ -5,6 +5,7 @@ import { join, posix } from 'node:path'
 import type { HcTransport } from './hc-connection'
 import { hcDir, hcFileName, type HcBuild } from './hc-install'
 import { HC_ANSWER_MS, type HcShell } from './hc-port'
+import { hcConfigHome, UnwatchedSize } from './unwatched-size'
 import { sweepProcesses } from './process-sweep'
 
 export interface HcProcessOptions {
@@ -48,7 +49,11 @@ export function hcEnv(
 export function createHcShell(options: HcProcessOptions): HcShell {
   const { build, session, dataDir } = options
   const platform = options.platform ?? process.platform
-  const env = hcEnv(options)
+  const env: NodeJS.ProcessEnv = {
+    ...hcEnv(options),
+    XDG_CONFIG_HOME: hcConfigHome(dataDir)
+  }
+  const unwatched = new UnwatchedSize(dataDir)
   // Never the app's own folder, which the core would keep in use.
   const cwd = homedir()
 
@@ -67,6 +72,13 @@ export function createHcShell(options: HcProcessOptions): HcShell {
     })
 
   return {
+    get size() {
+      return unwatched.get()
+    },
+    set size(size) {
+      unwatched.set(size)
+    },
+
     async open() {
       if (env.XDG_RUNTIME_DIR && platform === 'linux') {
         mkdirSync(env.XDG_RUNTIME_DIR, { recursive: true, mode: 0o700 })
