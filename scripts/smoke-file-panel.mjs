@@ -241,6 +241,12 @@ const header = () =>
     }
   })()`)
 
+/** Makes the window this wide. */
+const size = (width) =>
+  main
+    .evaluate(`${REQUIRE}('electron').BrowserWindow.getAllWindows()[0].setSize(${width}, 860)`)
+    .then(() => sleep(400))
+
 /** Drags the panel's left edge to `x`, in window pixels. */
 async function dragEdge(x) {
   const from = await q(`(() => {
@@ -281,11 +287,52 @@ try {
       `window.api.invoke('config:patch', { ui: { direction: 'agents', defaultShell: 'cmd' } })`
     )
   await main.evaluate(COUNT)
+  // The same on every screen: the window opens as large as the screen lets it.
+  await size(1320)
   const sessionId = await startSession()
   const alone = await header()
 
+  /* ------------------------------- what only a real disk says (W7, folders) -- */
+
+  const closeAll = async () => {
+    await q(`document.querySelectorAll('.file-panel-tab-close').forEach((e) => e.click())`)
+    await until(async () => (await panel()) === null, 'the panel to close')
+    await sleep(150)
+  }
+  let seen
+  if (shortPlan !== null) {
+    await clickRow(ROW.short)
+    await panelWhen((p) => p?.active === 'plan.md' && p.text.includes('After 60'))
+    write('docs/plan.md', `${PLAN}\nThrough the short name\n`)
+    seen = await panelWhen((p) => p?.text.includes('Through the short name'), 3000)
+    check(
+      'W7 a file opened by its 8.3 short name is followed by its long one',
+      seen?.text.includes('Through the short name') && seen.path === at('docs/plan.md'),
+      `${shortPlan} is ${seen?.path}`
+    )
+    write('docs/plan.md', PLAN)
+    await panelWhen((p) => !p?.text.includes('Through the short name'), 3000)
+    await closeAll()
+  } else console.log('    SKIP  W7: no 8.3 short names here')
+  await clickRow(ROW.deep)
+  await panelWhen((p) => p?.active === 'x.md' && p.text.includes('Deep'))
+  await sleep(200)
+  const held = (await asked()).watching
+  let renamed = 'renamed'
+  try {
+    renameSync(at('notes'), at('notes-old'))
+  } catch (err) {
+    renamed = err.code
+  }
+  check(
+    'W9 a folder above the file on screen can still be renamed',
+    held === at('notes/deep/x.md') && renamed === 'renamed',
+    `${held}: ${renamed}`
+  )
+  await closeAll()
+
   await clickRow(ROW.plan)
-  let seen = await panelWhen((p) => p?.text.includes('After 60'))
+  seen = await panelWhen((p) => p?.text.includes('After 60'))
   check(
     'C1 a Ctrl+click on a printed .md opens it rendered beside the terminal',
     seen?.active === 'plan.md' && seen.text.includes('After 60') && !seen.code,
@@ -659,11 +706,6 @@ try {
   )
   await until(async () => (await header()).names.includes('Fork'), 'the Fork button')
   const same = (h) => h.height === alone.height && h.terminalTop === alone.terminalTop && h.fits
-  const size = (width) =>
-    main
-      .evaluate(`${REQUIRE}('electron').BrowserWindow.getAllWindows()[0].setSize(${width}, 860)`)
-      .then(() => sleep(400))
-
   await size(1700)
   await dragEdge(5000)
   let bar = await header()
@@ -738,9 +780,7 @@ try {
   }
   check('W14 the header keeps its height at the widths in between', steady)
 
-  await q(`document.querySelectorAll('.file-panel-tab-close').forEach((e) => e.click())`)
-  await until(async () => (await panel()) === null, 'the panel to close')
-  await sleep(150)
+  await closeAll()
   bar = await header()
   check(
     'W17 closing the panel leaves the terminal at the same height',
@@ -748,31 +788,6 @@ try {
     `${alone.terminalTop} then ${bar.terminalTop}`
   )
   check('W8 closing the last tab stops the watch', (await asked()).watching === null)
-
-  /* ----------------------------- what only a real disk says (W7, folders) -- */
-
-  await size(1700)
-  if (shortPlan !== null) {
-    await clickRow(ROW.short)
-    seen = await panelWhen((p) => p?.active === 'plan.md' && p.text.includes('After 60'))
-    write('docs/plan.md', `${PLAN}\nThrough the short name\n`)
-    seen = await panelWhen((p) => p?.text.includes('Through the short name'), 3000)
-    check(
-      'W7 a file opened by its 8.3 short name is followed by its long one',
-      seen?.text.includes('Through the short name') && seen.path === at('docs/plan.md'),
-      `${shortPlan} is ${seen?.path}`
-    )
-  } else console.log('    SKIP  W7: no 8.3 short names here')
-  await clickRow(ROW.deep)
-  await panelWhen((p) => p?.active === 'x.md' && p.text.includes('Deep'))
-  await sleep(200)
-  let refused = ''
-  try {
-    renameSync(at('notes'), at('notes-old'))
-  } catch (err) {
-    refused = err.code
-  }
-  check('W9 a folder above the file on screen can still be renamed', refused === '', refused)
 } finally {
   await shot('last')
   await close()
