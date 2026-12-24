@@ -279,6 +279,13 @@ async function connect(port, pick) {
           }
         }
         console.log('DIAG FAIL ' + spawnSync('ps', ['-eo', 'pid,ppid,stat,etimes,args', '--cols', '150'], { encoding: 'utf8' }).stdout.split('\n').filter((l) => /electron|hc /.test(l)).join('\nDIAG FAIL '))
+        try {
+          const m = await connect(globalThis.__app.inspect, () => true)
+          console.log('DIAG FAIL wc ' + (await m.evaluate(`JSON.stringify(${MAIN}.webContents.getAllWebContents().map((w) => [w.getURL(), w.isCrashed(), w.getOSProcessId(), w.isLoading()]))`)))
+          console.log('DIAG FAIL metrics ' + (await m.evaluate(`JSON.stringify(${MAIN}.app.getAppMetrics().map((x) => [x.type, x.pid, x.name]))`)))
+        } catch (err) { console.log('DIAG FAIL main ' + err.message) }
+        console.log('DIAG FAIL free ' + spawnSync('sh', ['-c', 'free -m | tr "\\n" " "; df -m /tmp /dev/shm | tr "\\n" " "; cat /proc/sys/kernel/core_pattern; cat /proc/loadavg; sudo dmesg | tail -12'], { encoding: 'utf8' }).stdout.split('\n').join('\nDIAG FAIL '))
+        console.log('DIAG FAIL raw ' + (globalThis.__raw ?? '').split('\n').join('\nDIAG FAIL '))
         process.exit(3)
       }, 20_000).unref()
     })
@@ -322,6 +329,7 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
   })
   let output = ''
   const keep = (raw) => {
+    globalThis.__raw = ((globalThis.__raw ?? '') + raw).slice(-6000)
     // What Chromium says of a display with no D-Bus and no GPU.
     const chunk = String(raw).replace(/^\[\d+:.*\n?/gm, '')
     output += chunk
@@ -330,6 +338,7 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
   child.stdout.on('data', keep)
   child.stderr.on('data', keep)
   const exited = new Promise((resolve) => child.on('exit', (code, sig) => resolve(sig ?? code)))
+  globalThis.__app = { child, inspect, home: place.home }
   const page = await connect(port, (t) => t.type === 'page')
   // Rendered, so not the blank page a window starts with.
   await until(() =>
