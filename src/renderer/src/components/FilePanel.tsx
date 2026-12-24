@@ -275,6 +275,7 @@ export function FilePanel({
             >
               <Icon name="refresh" size={15} />
             </button>
+            {markdownView !== null && <span className="file-panel-divider" aria-hidden="true" />}
             {markdownView !== null && (
               <div className="file-panel-toggle" role="group" aria-label="View">
                 <button
