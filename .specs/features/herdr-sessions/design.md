@@ -1,7 +1,7 @@
 # Herdr Sessions Design
 
 **Spec**: `.specs/features/herdr-sessions/spec.md`
-**Status**: Implemented on Linux; Windows not run yet (see `validation.md`)
+**Status**: Implemented, run on Linux and Windows (see `validation.md`)
 
 ---
 
@@ -85,4 +85,4 @@ The app never links to hc or derives its endpoint: it runs `hc server start`, th
 
 ## Shipping hc
 
-`resources/hc/<platform>-<arch>/` holds the build (`herdr-core[.exe]`, plus `conpty/` on Windows) and `hc.json` with its version. It is not committed. `npm run hc:fetch` downloads the version pinned in `scripts/hc-version.json` from the official release service and checks its SHA-256 against the release manifest; `-- --from <file>` takes a build made from source instead. electron-builder copies it as an extra resource.
+`resources/hc/<platform>-<arch>/` holds the build (`herdr-core[.exe]`, plus `conpty/` on Windows) and `hc.json` with its version. It is not committed. `npm run hc:fetch` downloads the version pinned in `scripts/hc-version.json` from the official release service and checks its SHA-256 against the release manifest; `-- --from <file>` takes a build made from source instead. electron-builder copies it as an extra resource. In the data folder the Windows build keeps `herdr-core.exe` with `hc.exe` as a hard link to it, as hc's installer does: `hc update` replaces the first, and the second only while they are one file.

@@ -81,14 +81,15 @@ Handoff snapshot.
 
 ## Handoff
 
-**Status (current, 2026-12-24): `herdr-sessions` is DONE on Linux and pushed to the fork's
-`feature/herdr-sessions`. No PR; it waits for the owner's go-ahead.**
+**Status (current, 2026-12-24): `herdr-sessions` is DONE on Linux and Windows and pushed to the
+fork's `feature/herdr-sessions`. No PR; it waits for the owner's go-ahead.**
 
 - **Feature:** `.specs/features/herdr-sessions/` (HCS-01..35, AD-072, AD-073). AD-068 to AD-071 are
   taken by `feature/file-panel`.
-- **Verification** (`validation.md`): 88 smoke checks on the built app and on two AppImages, all pass;
-  `npm test` has no failure that `main` does not have on Linux.
-- **Next:** the owner runs it with a real Claude Code; then Windows (tasks T13, T14).
+- **Verification** (`validation.md`): the smoke passes on both systems with a simulated agent, updates
+  through a real installer and a real AppImage included; CI is green on Windows, and on Linux
+  `npm test` has no failure that `main` does not have.
+- **Next:** the owner runs it with a real Claude Code (T14); then the PR, on their word.
 - **To run it:** `npm run hc:fetch`, then `npm run dev`. Without herdr-core the app says so and uses the
   PTY host.
 

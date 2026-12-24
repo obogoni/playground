@@ -1,7 +1,7 @@
 # Herdr Sessions Tasks
 
 **Spec / design**: `spec.md`, `design.md` in this folder
-**Status**: Done on Linux. Windows has not been run (`validation.md`)
+**Status**: Done on Linux and Windows, with a simulated agent (`validation.md`)
 
 | Task | Where | Criteria | Status |
 | --- | --- | --- | --- |
@@ -15,7 +15,7 @@
 | T8 Recovery, status from the transcript, terminal record | `session-manager.ts`, `transcript-status.ts`, `terminal-record.ts` | HCS-03, 09 to 15, 18, 32 | Done |
 | T9 How the app ends: Quit, Restart to update, signals | `residency-controller.ts`, `update-service.ts`, `login-session.ts` | HCS-13, 16, 17, 20 to 22, 25, 28, 34 | Done |
 | T10 Wiring, fallback notice, lost-terminal line | `index.ts`, `HostNotice.tsx`, `TerminalPane.tsx` | HCS-27, 31 | Done |
-| T11 Shipping hc: fetch script, extra resource, AppImage | `scripts/hc-fetch.mjs`, `electron-builder.yml`, workflows | HCS-07, 23 | Done; the download itself not run (`validation.md`) |
-| T12 Smoke on the real app | `scripts/smoke-herdr-sessions.mjs`, `scripts/fake-claude.mjs` | all | Done on Linux |
-| T13 Run on Windows | - | all, Windows column | **Open** |
+| T11 Shipping hc: fetch script, extra resource, AppImage | `scripts/hc-fetch.mjs`, `electron-builder.yml`, workflows | HCS-07, 23 | Done |
+| T12 Smoke on the real app | `scripts/smoke-herdr-sessions.mjs`, `scripts/fake-claude.mjs` | all | Done |
+| T13 Run on Windows | `scripts/smoke-herdr-sessions.mjs` | all, Windows column | Done |
 | T14 Run with a real Claude Code sign-in | owner | HCS-09 to 11, 15 | **Open** |
