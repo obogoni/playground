@@ -193,12 +193,12 @@ const segment = (name) =>
 /** Counts what the panel asks main for: its reads, and the path it watches. */
 const COUNT = `(() => {
   const { ipcMain } = ${REQUIRE}('electron')
-  globalThis.__asked = { reads: 0, watching: null, delay: 0 }
+  globalThis.__asked = { reads: 0, at: [], watching: null, delay: 0 }
   for (const channel of ['panel:read', 'panel:watch']) {
     const handler = ipcMain._invokeHandlers.get(channel)
     ipcMain._invokeHandlers.set(channel, (event, req) => {
       if (channel === 'panel:watch') globalThis.__asked.watching = req.path
-      else globalThis.__asked.reads++
+      else globalThis.__asked.at.push(Date.now()), globalThis.__asked.reads++
       if (channel === 'panel:watch' || !globalThis.__asked.delay) return handler(event, req)
       return new Promise((done) => setTimeout(done, globalThis.__asked.delay)).then(() => handler(event, req))
     })
@@ -528,19 +528,32 @@ try {
   write('docs/plan.md', PLAN)
   await panelWhen((p) => !p.text.includes(prose), 3000)
   await sleep(400)
-  let reads = (await asked()).reads
-  for (let i = 0; i < 5; i++) {
-    write('docs/plan.md', `${PLAN}\nburst ${i}\n`)
-    await sleep(50)
+  // A slow machine may stop between two writes for longer than the criterion's 250 ms;
+  // such a burst is no burst, and is written again.
+  let burst
+  for (let round = 1; ; round++) {
+    const from = (await asked()).at.length
+    const writes = []
+    for (let i = 0; i < 5; i++) {
+      write('docs/plan.md', `${PLAN}\nburst ${round}.${i}\n`)
+      writes.push(Date.now())
+      await sleep(50)
+    }
+    seen = await panelWhen((p) => p.text.includes(`burst ${round}.4`), 3000)
+    await sleep(1000)
+    burst = {
+      gap: Math.max(...writes.slice(1).map((at, i) => at - writes[i])),
+      reads: (await asked()).at.slice(from).map((at) => at - writes[0])
+    }
+    if (process.env.BURSTS) console.log(JSON.stringify(burst))
+    if (process.env.BURSTS ? round > 25 : burst.gap < 200 || round === 5) break
   }
-  seen = await panelWhen((p) => p.text.includes('burst 4'), 3000)
-  await sleep(1000)
   check(
     'W2 five writes 50 ms apart are read once',
-    (await asked()).reads === reads + 1 && seen.text.includes('burst 4'),
-    `${(await asked()).reads - reads} reads`
+    burst.reads.length === 1 && seen.text.includes('.4'),
+    `read ${burst.reads.join(' and ')} ms after the first, writes at most ${burst.gap} ms apart`
   )
-  reads = (await asked()).reads
+  let reads = (await asked()).reads
   write('docs/plan.md.tmp', 'x')
   write('docs/other.md', FILES['docs/other.md'])
   await sleep(1000)
