@@ -1,0 +1,39 @@
+name: Everything together on Linux
+
+# Temporary: runs the test branch on an Ubuntu machine with the shipped herdr-core.
+on:
+  push:
+    branches: [test/herdr-sessions-file-panel]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm install
+      - run: echo "::notice title=lock after npm install::$(git status --short | tr '\n' ' ') $(git diff package-lock.json | grep '^[-+]' | head -30 | sed ':a;N;$!ba;s/\n/%0A/g')"
+      - run: npm run hc:fetch
+      - run: npx electron-vite build
+      - name: Smoke
+        shell: bash
+        run: |
+          say() { split -C 3000 "$2" "$2.part."; for part in "$2.part."*; do
+            echo "::notice title=$1::$(sed 's/%/%25/g;s/\r//g' "$part" | sed ':a;N;$!ba;s/\n/%0A/g')"; done; }
+          out="$RUNNER_TEMP/smoke"; mkdir -p "$out"; failed=0
+          sysctl kernel.apparmor_restrict_unprivileged_userns > "$out/dev" 2>&1 || true
+          timeout 30 xvfb-run -a npm run dev -- --noSandbox >> "$out/dev" 2>&1 || true
+          tail -c 2500 "$out/dev" > "$out/dev.txt"; say "npm run dev" "$out/dev.txt"
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox; sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+          for s in file-panel markdown-diagrams herdr-sessions; do
+            timeout 700 xvfb-run -a node scripts/smoke-$s.mjs $([ $s = herdr-sessions ] && echo crash reopen quit profiles fallback port core lost refused signal) > "$out/$s.log" 2>&1 || failed=1
+            say "smoke $s" "$out/$s.log"
+          done
+          exit $failed
