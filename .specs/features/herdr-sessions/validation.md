@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-24
 **Where**: Linux x64 cloud machine (Ubuntu 24.04, virtual display), herdr-core 0.1.23 and 0.1.22 built from source; GitHub's `windows-latest`, herdr-core 0.1.23 and 0.1.22 as `npm run hc:fetch` downloads them. The author ran this; no independent verifier.
-**Result**: PASS on Linux and Windows, with a simulated agent. A real Claude Code has not been run.
+**Result**: PASS on Linux and Windows, with a simulated agent. On Linux a real Claude Code ran too, and found two defects, fixed since.
 
 ## Gates
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | `npm run typecheck` | passes | passes | passes |
 | `npm run lint` | 0 errors | 0 errors, 17 warnings | 0 errors, the same 17 warnings |
-| `npm test` | passes | 3310 tests, 22 fail | 3155 tests, 51 fail |
+| `npm test` | passes | 3316 tests, 22 fail | 3155 tests, 51 fail |
 
 All 22 failures on Linux are among the 51 that already fail on `main` there; 29 of them now pass, because of HCS-35. The 22 use Windows commands, paths or limits (`cmd`, `pwsh`, `C:\`, junctions, `core.longpaths`).
 
@@ -21,6 +21,7 @@ All 22 failures on Linux are among the 51 that already fail on `main` there; 29 
 | Scenario | Linux | Windows |
 | --- | --- | --- |
 | `crash`: the app killed with 4 sessions, 10 s closed, open again; config.json loses a session | 23/23, also with the run past the first 60 s | 23/23 |
+| `reopen`: the sizes the agent is told, and a web font that takes 1.5 s | 7/7 | 7/7 |
 | `signal`: `SIGTERM` | 7/7 | does not apply |
 | `logoff`: the messages Windows sends a window at logoff | does not apply | 6/6 |
 | `quit` | 4/4 | 4/4 |
@@ -64,12 +65,29 @@ What Windows showed: `hc update --from` replaces `herdr-core.exe`, and `hc.exe` 
 
 ## Not checked
 
-- **A real Claude Code**: the transcript format is not documented and could change (spec, External behavior). An unknown format shows the session as running with no state (HCS-11).
+- **A signed-in Claude Code on Windows.** On Linux, see below. The transcript format is not documented and could change (spec, External behavior). An unknown format shows the session as running with no state (HCS-11).
 - An antivirus or SmartScreen that blocks the unsigned `herdr-core.exe`: the test machine has neither in the way. HCS-26 is what the app does then.
 - A logoff of a real Windows account, and an install for all users.
 - Issue #199 could not be read from the cloud machine.
+- The AppImage on an Ubuntu that restricts unprivileged user namespaces. Its launcher tries `unshare -Ur true` and, when that is refused, as Ubuntu 24.04 does, adds `--no-sandbox`: the app should open, without Chromium's sandbox. Read in the launcher and tried with a stand-in for `unshare`, not on such a machine. Where `unshare` is allowed and the app is not, it would stop with the message below.
+
+## On the owner's Ubuntu (2026-12-24)
+
+From a new clone, `npm install`, the node-pty build and `npm run hc:fetch` (0.1.23, linux-x64) worked. `npm run dev` stopped with "The SUID sandbox helper binary was found, but is not configured correctly", Ubuntu's restriction on unprivileged user namespaces. Two ways past it: `npm run dev -- --noSandbox`, or `chrome-sandbox` owned by root with mode 4755, which each reinstall of Electron undoes.
+
+## With a real Claude Code (2026-12-24)
+
+On the owner's Ubuntu, Claude Code 2.1.358 signed in, app killed three times: the same process went on, its state came back right, before and after an Esc, and the tray's Quit ended everything in about 1 s. Two defects showed on reopening, neither seen by the simulated agent, which writes nothing again when its size changes:
+
+- The history repeated: 60 lines became 156 (design D15).
+- The last rows, with Claude's prompt, were below the pane: 44 rows where 38 fit (design D16).
+
+Both were reproduced on the cloud machine, the first with Claude Code itself against a stand-in for its server, in its default (not full-screen) mode: 60 lines became 94 and then 128 over two kills, and stay 60 with the fix. `reopen` fails without either fix.
 
 ## Limits
+
+- Claude Code itself repeats part of its history when its size does change, with the app open as well. It still happens on reopening in a window of another size.
+- A core that a build without D15 started keeps hc's default size until a Quit ends it.
 
 - On a Linux desktop, a logout that cuts the display connection ends the app like a crash. If the system lets the user's processes live after logout (systemd's default), the sessions go on and are back in the rail at the next login.
 - Stop and Quit also end programs an agent opened, such as a browser (design D6).

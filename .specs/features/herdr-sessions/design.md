@@ -73,6 +73,10 @@ The app never links to hc or derives its endpoint: it runs `hc server start`, th
 
 **D14. Old builds go when nothing can run from them.** `hc/<old version>/` is removed only after a Quit has stopped the core and its holders. When herdr-core is unavailable, a Quit still sweeps what an earlier run left in it (N1).
 
+**D15. A terminal keeps its size when the app goes (HCS-04).** hc resizes a terminal nobody shows, to 200x120 by default, and Claude Code, outside its full-screen mode, writes its screen again at every new size: each end of the app and each reopening left one more copy in the history. The size is a setting (`headless`) that hc reads at that moment, so the app keeps it equal to the pane's in a settings file of the profile, `<local data>/hc-config/herdr-core/config.toml`, which hc finds through `XDG_CONFIG_HOME`. A user's own hc settings therefore do not reach these sessions. Programs get `XDG_CONFIG_HOME` as the app has it, or blank, which means unset. New terminals start at that size too.
+
+**D16. The page waits for the terminal's web font.** xterm measures its cell once, when it opens, and a recovered session opens with the app. Without Cascadia Mono and Consolas the font is a web font, and measured before it arrives the rows came out shorter, so the last ones ended below the pane. The wait has a limit of 3 s.
+
 ## Failure handling
 
 | Failure | Result |

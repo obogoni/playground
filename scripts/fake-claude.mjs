@@ -129,7 +129,9 @@ const run = (text) => {
   else if (name) print(`typed ${text.trim()}`)
 }
 
-print(`agent ${pid} ${args.includes('--') ? args[args.indexOf('--') + 1] : 'ready'}`)
+print(
+  `agent ${pid} ${args.includes('--') ? args[args.indexOf('--') + 1] : 'ready'} in ${process.stdout.columns}x${process.stdout.rows}`
+)
 await hook('SessionStart', { source: 'startup' })
 createInterface({ input: process.stdin }).on('line', run)
 process.stdout.on('resize', () => print(`resized ${process.stdout.columns}x${process.stdout.rows}`))

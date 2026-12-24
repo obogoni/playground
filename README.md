@@ -159,7 +159,7 @@ that risk, since you author it yourself.
 - [Vitest](https://vitest.dev/) for behavior-level tests (real git / FS in temp dirs; hand-rolled fakes, no mocking library)
 - JSON config persisted to `%APPDATA%/playground/config.json` — no database
 
-> Windows-only. The only thing the app writes to Azure DevOps or GitHub is a pull-request comment:
+> Runs on Windows and Linux. The only thing the app writes to Azure DevOps or GitHub is a pull-request comment:
 > a reply, a thread's state (Azure DevOps' statuses, GitHub's resolve / reopen), a new thread from
 > a selection, or a general comment — each the direct result of a click or Ctrl+Enter. Nothing is
 > written in the background.
@@ -179,6 +179,10 @@ npm run build:linux  # AppImage
 ```
 
 Pre-PR gate: `npm run typecheck && npm run lint && npm test`.
+
+On Ubuntu 23.10 or later, `npm run dev` may stop with "The SUID sandbox helper binary was found, but is
+not configured correctly": AppArmor blocks the namespaces Chromium's sandbox needs. Run
+`npm run dev -- --noSandbox`, which turns that sandbox off for the dev run only.
 
 ## Diagnostics
 

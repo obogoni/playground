@@ -30,6 +30,7 @@ function harness(): Harness {
     switched: [],
     swept: [],
     opens: 0,
+    size: { cols: 80, rows: 24 },
     open: async () => {
       shell.opens++
       if (shell.refuse) throw new Error(shell.refuse)
@@ -213,6 +214,19 @@ describe('HcPort.recover (HCS-03, HCS-06, HCS-18)', () => {
     expect(seen.text()).toBe('line\r\nmore')
   })
 
+  it('keeps the size of the pane for when no app shows a terminal, and for new ones (D15)', async () => {
+    const h = harness()
+    const port = await h.start()
+    ;(await port.spawn(PLAN)).resize(137, 38)
+    expect(h.shell.size).toEqual({ cols: 137, rows: 38 })
+    const next = await port.spawn(PLAN)
+    next.resize(137, 38)
+    await settle()
+    const terminal = [...h.core.terminals.values()][1]
+    expect(terminal.attached).toEqual([{ cols: 137, rows: 38 }])
+    expect(terminal.resized).toEqual([])
+  })
+
   it('does not paint again for a pane of the same size', async () => {
     const h = harness()
     const terminal = h.core.add()
@@ -354,5 +368,8 @@ describe('programEnv', () => {
     expect(env).not.toHaveProperty('hc_terminal_id')
     expect(env).not.toHaveProperty('NONE')
     expect(env.TERM_PROGRAM ?? '').toBe('')
+    // The core has settings of the app's own (D15), which programs must not read.
+    expect(env.XDG_CONFIG_HOME).toBe('')
+    expect(programEnv({ XDG_CONFIG_HOME: '/c' }).XDG_CONFIG_HOME).toBe('/c')
   })
 })
