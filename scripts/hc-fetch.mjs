@@ -4,6 +4,7 @@
  *
  *   npm run hc:fetch                      the version in hc-version.json, for this machine
  *   npm run hc:fetch -- --target win32-x64   for another one
+ *   npm run hc:fetch -- --version 0.1.22  another version, to test the switch from it
  *   npm run hc:fetch -- --from <file>     a build made from source, for this machine
  *
  * A download is checked against the SHA-256 in the release's own manifest.
@@ -34,7 +35,7 @@ const TARGETS = {
 }
 
 const { values } = parseArgs({
-  options: { from: { type: 'string' }, target: { type: 'string' } }
+  options: { from: { type: 'string' }, target: { type: 'string' }, version: { type: 'string' } }
 })
 const here = dirname(fileURLToPath(import.meta.url))
 const target = values.target ?? `${process.platform}-${process.arch}`
@@ -66,7 +67,8 @@ function fromFile(file) {
 }
 
 async function download() {
-  const { version } = JSON.parse(readFileSync(join(here, 'hc-version.json'), 'utf8'))
+  const version =
+    values.version ?? JSON.parse(readFileSync(join(here, 'hc-version.json'), 'utf8')).version
   const manifest = await (await get(`${RELEASES}/core/${version}/manifest.json`)).json()
   const build = manifest.targets?.[TARGETS[target]]
   if (!build) fail(`herdr-core ${version} has no build for ${TARGETS[target]}`)

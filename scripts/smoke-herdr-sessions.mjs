@@ -1,13 +1,15 @@
 /* herdr-sessions smoke: sessions that outlive the app (spec
- * `.specs/features/herdr-sessions/`), on Linux. Launches the BUILT app on a
+ * `.specs/features/herdr-sessions/`), on Linux and Windows. Launches the BUILT app on a
  * temporary home, kills it, opens it again and compares what came back with
  * what the agents themselves wrote down. The agent is `fake-claude.mjs`; no
  * Claude account is used. Hand-run, never in CI (TESTING.md).
  *
  * Run: npx electron-vite build
  *      xvfb-run -a node scripts/smoke-herdr-sessions.mjs [scenario...]
+ *      node scripts/smoke-herdr-sessions.mjs [scenario...]                on Windows
  * Scenarios (all of them without arguments, one after the other):
- *      crash signal quit profiles fallback port core lost switch update updatequit
+ *      crash quit profiles fallback port core lost switch
+ *      signal update updatequit (Linux only)  logoff (Windows only)
  * Env: SMOKE_EXE=<packaged app> runs that instead of the dev build;
  *      SMOKE_OLD_HC=<dir with herdr-core and hc.json> is needed by `switch`;
  *      SMOKE_UPDATE=<dir with playground-0.1.0.AppImage>:<dir with a newer one and its
@@ -27,6 +29,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -35,7 +38,7 @@ import {
 import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electron from 'electron'
 
@@ -60,7 +63,17 @@ async function until(pred, ms = 10_000, step = 50) {
   }
 }
 
+const WIN = process.platform === 'win32'
+
 const alive = (pid) => {
+  if (WIN) {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
   try {
     // A zombie answers a signal; its command line is empty.
     return readFileSync(`/proc/${pid}/cmdline`, 'utf8') !== ''
@@ -69,8 +82,28 @@ const alive = (pid) => {
   }
 }
 
-/** Every process whose environment or command line names this run's home. */
+/**
+ * Every process whose environment or command line names this run's home. On
+ * Windows only the command line can be read; everything a scenario starts has
+ * the home in it.
+ */
 function processesOf(home) {
+  if (WIN) {
+    const { stdout } = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process |' +
+          ' Where-Object CommandLine | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress'
+      ],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+    )
+    return JSON.parse(stdout)
+      .filter((p) => p.ProcessId !== process.pid)
+      .filter((p) => p.CommandLine.toLowerCase().includes(home.toLowerCase()))
+      .map((p) => ({ pid: p.ProcessId, cmdline: p.CommandLine }))
+  }
   const found = []
   for (const entry of readdirSync('/proc')) {
     if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue
@@ -85,9 +118,45 @@ function processesOf(home) {
   }
   return found
 }
+
+/**
+ * `claude.exe` for Windows. The app starts it without a shell, as it does the
+ * real one, so a `.cmd` would not do; the .NET compiler every Windows has makes
+ * one that hands its command line to the fake agent.
+ */
+function makeClaudeExe(bin) {
+  const source = join(bin, 'claude.cs')
+  const literal = (text) => `@"${text.replaceAll('"', '""')}"`
+  writeFileSync(
+    source,
+    `using System; using System.Diagnostics;
+class Claude {
+  static int Main() {
+    Console.CancelKeyPress += (s, e) => { e.Cancel = true; };
+    string line = Environment.CommandLine;
+    int end = line.StartsWith("\\"") ? line.IndexOf('"', 1) + 1 : line.IndexOf(' ');
+    string rest = end <= 0 || end >= line.Length ? "" : line.Substring(end);
+    var start = new ProcessStartInfo(${literal(process.execPath)},
+      "\\"" + ${literal(join(HERE, 'fake-claude.mjs'))} + "\\"" + rest);
+    start.UseShellExecute = false;
+    var agent = Process.Start(start);
+    agent.WaitForExit();
+    return agent.ExitCode;
+  }
+}
+`
+  )
+  const csc = join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
+  const built = spawnSync(csc, ['/nologo', `/out:${join(bin, 'claude.exe')}`, source], {
+    encoding: 'utf8'
+  })
+  if (built.status !== 0) throw new Error(`csc: ${built.error ?? built.stdout}`)
+}
+
 /** A home of its own: config, hc's data and state, the fake agent, a repo with a worktree. */
 function makeHome({ hcDir } = {}) {
-  const home = mkdtempSync(join(tmpdir(), 'herdr-smoke-'))
+  // Spelled in full: a Windows runner's temp folder is an 8.3 name.
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'herdr-smoke-')))
   const bin = join(home, 'bin')
   const agents = join(home, 'agents')
   const userData = join(home, '.config', 'Playground-smoke')
@@ -96,7 +165,8 @@ function makeHome({ hcDir } = {}) {
     mkdirSync(dir, { recursive: true })
   }
   chmodSync(join(home, 'run'), 0o700)
-  symlinkSync(join(HERE, 'fake-claude.mjs'), join(bin, 'claude'))
+  if (WIN) makeClaudeExe(bin)
+  else symlinkSync(join(HERE, 'fake-claude.mjs'), join(bin, 'claude'))
   writeFileSync(join(home, '.bashrc'), "PS1='smoke$ '\nalias from-bashrc='echo alias-works'\n")
   const git = (...args) =>
     spawnSync('git', ['-c', 'user.name=smoke', '-c', 'user.email=smoke@example.com', ...args], {
@@ -117,16 +187,26 @@ function makeHome({ hcDir } = {}) {
   )
   const env = {
     ...process.env,
-    HOME: home,
-    SHELL: '/bin/bash',
-    PATH: `${bin}:${process.env.PATH}`,
-    XDG_RUNTIME_DIR: join(home, 'run'),
-    XDG_CONFIG_HOME: join(home, '.config'),
-    XDG_DATA_HOME: join(home, '.local', 'share'),
-    XDG_STATE_HOME: join(home, '.local', 'state'),
+    ...(WIN
+      ? {
+          LOCALAPPDATA: join(home, 'local'),
+          APPDATA: join(home, 'roaming')
+        }
+      : {
+          HOME: home,
+          SHELL: '/bin/bash',
+          XDG_RUNTIME_DIR: join(home, 'run'),
+          XDG_CONFIG_HOME: join(home, '.config'),
+          XDG_DATA_HOME: join(home, '.local', 'share'),
+          XDG_STATE_HOME: join(home, '.local', 'state')
+        }),
     FAKE_CLAUDE_DIR: agents,
     ...(hcDir ? { PLAYGROUND_HC_DIR: hcDir } : {})
   }
+  // Windows spells it `Path`, and a second spelling would hide this one.
+  const path = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH'
+  env[path] = `${bin}${delimiter}${env[path]}`
+  if (WIN) for (const dir of ['local', 'roaming']) mkdirSync(join(home, dir))
   delete env.ELECTRON_RUN_AS_NODE
   return { home, agents, userData, repo, worktree, env }
 }
@@ -189,7 +269,7 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
   const inspect = nextPort++
   const flags = [
     `--inspect=${inspect}`,
-    ...(process.getuid() === 0 ? ['--no-sandbox'] : []),
+    ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
     ...(place.ownProfile ? [] : [`--user-data-dir=${place.userData}`]),
     `--remote-debugging-port=${port}`,
     '--disable-component-update',
@@ -332,9 +412,12 @@ async function startClaude(place, app, cwd = place.repo, extra = {}) {
   return { view, agent }
 }
 
-const core = (place) =>
-  processesOf(place.home).filter((p) => /\/hc\b.* serve\b|\/hc serve/.test(p.cmdline))
-const holders = (place) => processesOf(place.home).filter((p) => /\/hc.* hold\b/.test(p.cmdline))
+const hc = (place, role) =>
+  processesOf(place.home).filter((p) =>
+    new RegExp(`[\\\\/]hc(\\.exe)?"?\\s+(.*\\s)?${role}\\b`).test(p.cmdline)
+  )
+const core = (place) => hc(place, 'serve')
+const holders = (place) => hc(place, 'hold')
 
 async function crash(app) {
   app.child.kill('SIGKILL')
@@ -401,7 +484,7 @@ const SCENARIOS = {
     const adhoc = await app.invoke('sessions:spawn', {
       agentName: 'Ad-hoc',
       cwd: place.repo,
-      adhocCommand: 'from-bashrc; echo pid-of-shell $$'
+      adhocCommand: WIN ? 'Write-Output alias-works' : 'from-bashrc; echo pid-of-shell $$'
     })
     await app.open(a.view.id)
     await app.type(a.view.id, 'burst 200')
@@ -417,8 +500,10 @@ const SCENARIOS = {
     await app.open(adhoc.id)
     const adhocText = await app.shown(adhoc.id)
     check(
-      'a command runs in bash with its start-up files, then leaves a prompt (HCS-33)',
-      adhocText.includes('alias-works') && adhocText.includes('smoke$'),
+      WIN
+        ? 'a command runs in pwsh, then leaves a prompt'
+        : 'a command runs in bash with its start-up files, then leaves a prompt (HCS-33)',
+      adhocText.includes('alias-works') && adhocText.includes(WIN ? 'PS ' : 'smoke$'),
       JSON.stringify(adhocText.slice(0, 80))
     )
     // The hours are saved every 60 s, so a crash before that has none to keep.
@@ -571,6 +656,7 @@ const SCENARIOS = {
 
   /** SIGTERM is not a Quit. */
   async signal(place) {
+    if (WIN) return void console.log('    skipped: Windows has no signals')
     let app = await launch(place)
     const a = await startClaude(place, app)
     await sleep(1500)
@@ -594,6 +680,38 @@ const SCENARIOS = {
       'and it is back in the rail',
       (await app.one(a.view.id))?.status === 'running' && agentsOf(place).length === 1
     )
+    return app
+  },
+
+  /** Windows tells the window that the user is logging off (HCS-20). */
+  async logoff(place) {
+    if (!WIN) return void console.log('    skipped: Windows only')
+    let app = await launch(place)
+    const a = await startClaude(place, app)
+    // WM_QUERYENDSESSION, then WM_ENDSESSION, as the system sends them.
+    const sent = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        `Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint t, out IntPtr r);';
+        $h = (Get-Process -Id ${app.child.pid}).MainWindowHandle; $r = [IntPtr]::Zero;
+        [void][W.U]::SendMessageTimeout($h, 0x11, [IntPtr]::Zero, [IntPtr]::new(0x80000000L), 0, 5000, [ref]$r);
+        [void][W.U]::SendMessageTimeout($h, 0x16, [IntPtr]::new(1), [IntPtr]::new(0x80000000L), 0, 5000, [ref]$r);
+        "window $h"`
+      ],
+      { encoding: 'utf8' }
+    )
+    const code = await Promise.race([app.exited, sleep(10_000).then(() => 'still running')])
+    app.page.close()
+    check(
+      'a logoff ends the app without asking (HCS-20)',
+      code === 0,
+      `exit ${code}, ${sent.stdout.trim()} ${sent.stderr.trim().slice(0, 200)}`
+    )
+    await nothingLeft(place, 'and every session with it (HCS-20)')
+    app = await launch(place)
+    check('the session is stopped, with Respawn', (await app.one(a.view.id)).status === 'stopped')
     return app
   },
 

@@ -108,7 +108,14 @@ const commands = {
     await hook('Stop')
   },
   child: () => {
-    const child = spawn('setsid', ['sleep', '600'], { stdio: 'ignore', detached: true })
+    // On Windows a detached process gets a console of its own; its folder marks it.
+    const child =
+      process.platform === 'win32'
+        ? spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', dir], {
+            stdio: 'ignore',
+            detached: true
+          })
+        : spawn('setsid', ['sleep', '600'], { stdio: 'ignore', detached: true })
     child.unref()
     print('child')
     setTimeout(() => writeFileSync(join(dir, `${pid}.child`), String(child.pid)), 200)
@@ -125,7 +132,9 @@ const run = (text) => {
 print(`agent ${pid} ${args.includes('--') ? args[args.indexOf('--') + 1] : 'ready'}`)
 await hook('SessionStart', { source: 'startup' })
 createInterface({ input: process.stdin }).on('line', run)
-process.on('SIGWINCH', () => print(`resized ${process.stdout.columns}x${process.stdout.rows}`))
+process.stdout.on('resize', () => print(`resized ${process.stdout.columns}x${process.stdout.rows}`))
+// Windows tells a program of a new size only while it reads raw keys.
+if (process.platform === 'win32') setInterval(() => process.stdout._refreshSize?.(), 100)
 setInterval(() => {
   const order = join(dir, `${pid}.do`)
   if (!existsSync(order)) return
