@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-24
 **Where**: Linux x64 cloud machine (Ubuntu 24.04, virtual display), herdr-core 0.1.23 and 0.1.22 built from source; GitHub's `windows-latest`, herdr-core 0.1.23 and 0.1.22 as `npm run hc:fetch` downloads them. The author ran this; no independent verifier.
-**Result**: PASS on Linux and Windows, with a simulated agent. On Linux a real Claude Code ran too, and found two defects, fixed since.
+**Result**: PASS on Linux and Windows, with a simulated agent. A real Claude Code ran on both too, and found three defects, fixed since.
 
 ## Gates
 
@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | `npm run typecheck` | passes | passes | passes |
 | `npm run lint` | 0 errors | 0 errors, 17 warnings | 0 errors, the same 17 warnings |
-| `npm test` | passes | 3318 tests, 22 fail | 3155 tests, 51 fail |
+| `npm test` | passes | 3318 tests, 22 fail; now 3412 pass and those 22 are skipped | 3155 tests, 51 fail |
 
 All 22 failures on Linux are among the 51 that already fail on `main` there; 29 of them now pass, because of HCS-35. The 22 use Windows commands, paths or limits (`cmd`, `pwsh`, `C:\`, junctions, `core.longpaths`).
 
@@ -21,7 +21,7 @@ All 22 failures on Linux are among the 51 that already fail on `main` there; 29 
 | Scenario | Linux | Windows |
 | --- | --- | --- |
 | `crash`: the app killed with 4 sessions, 10 s closed, open again; config.json loses a session | 23/23, also with the run past the first 60 s | 23/23 |
-| `early`: hooks sent before the app has the terminal, then a crash (design D17) | 5/5 | not run |
+| `early`: hooks sent before the app has the terminal, then a crash (design D17) | 5/5 | 5/5 |
 | `reopen`: the sizes the agent is told, and a web font that takes 1.5 s | 7/7 | 7/7 |
 | `signal`: `SIGTERM` | 7/7 | does not apply |
 | `logoff`: the messages Windows sends a window at logoff | does not apply | 6/6 |
@@ -66,7 +66,7 @@ What Windows showed: `hc update --from` replaces `herdr-core.exe`, and `hc.exe` 
 
 ## Not checked
 
-- **A signed-in Claude Code on Windows.** On Linux, see below. The transcript format is not documented and could change (spec, External behavior). An unknown format shows the session as running with no state (HCS-11).
+- The transcript format is not documented and could change (spec, External behavior). An unknown format shows the session as running with no state (HCS-11).
 - An antivirus or SmartScreen that blocks the unsigned `herdr-core.exe`: the test machine has neither in the way. HCS-26 is what the app does then.
 - A logoff of a real Windows account, and an install for all users.
 - Issue #199 could not be read from the cloud machine.
@@ -85,6 +85,19 @@ On the owner's Ubuntu, Claude Code 2.1.358 signed in, app killed three times: th
 
 Both were reproduced on the cloud machine, the first with Claude Code itself against a stand-in for its server, in its default (not full-screen) mode: 60 lines became 94 and then 128 over two kills, and stay 60 with the fix. `reopen` fails without either fix.
 
+A third one came later: after an Esc the session stayed "working" (3 minutes watched, app open), because Claude Code sends no `idle_prompt` after an interrupt. The app now reads the interruption in the transcript (ACTV-28).
+
+After the three fixes, driven with real keys on a hidden GNOME Wayland desktop of the same machine and in a Windows 11 VM (Claude Code 2.1.357), with the built app:
+
+| Check | Linux | Windows 11 |
+| --- | --- | --- |
+| Killed and opened again: 60 numbered lines stay 60, every row fits the pane | 5 of 5 | 2 of 2 |
+| Header leaves "working" after Esc, after Ctrl+C | 0.2 s, 0.2 s | 0.7 s, 0.3 s |
+| Quit leaves nothing running | yes, 2.2 s | yes, 1.5 s |
+| File panel: an edit, a renamed folder, a deleted file show in | 0.7 s, 0.5 s, 0.4 s | 0.5 s, 0.6 s, 0.7 s |
+
+The Linux file panel row ran before the fixes, which do not touch the panel. In the VM, `npm test` had one failure in 3434, a test that wrote twice in one tick of the file clock (fixed), and the other scenarios of the smoke passed again, `switch` included.
+
 ## Limits
 
 - Claude Code itself repeats part of its history when its size does change, with the app open as well. It still happens on reopening in a window of another size.
@@ -96,4 +109,5 @@ Both were reproduced on the cloud machine, the first with Claude Code itself aga
 - A dev run starts with a profile of its own, so it does not show the workspaces of earlier dev runs until they are added again.
 - On Linux the launchers (Explorer, Windows Terminal, Visual Studio), opening links to files and pasting copied files are still Windows-only.
 - A session taken back on another hook port reads its status from the transcript (HCS-32), where an approval waiting for the user looks the same as a tool that runs: it shows as working, not blocked.
-- The transcript entries for an interrupted turn and for commands Claude Code runs by itself were matched to the words Claude Code 2.1 carries, not to a transcript of a real session.
+- The transcript entries for commands Claude Code runs by itself were matched to the words Claude Code 2.1 carries, not to a transcript of a real session.
+- On Windows, with PowerShell 7 from the **Microsoft Store**, a process the agent detached goes on after Stop and Quit (HCS-19, HCS-17): it is not ended with hc's job. The agent itself ends. With the same PowerShell 7.7.1 from its zip, `crash` passes 23/23.
