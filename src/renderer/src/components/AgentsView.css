@@ -48,7 +48,8 @@
 
 .agents-detail-titles {
   flex: 1;
-  min-width: 0;
+  /* TITLE_MIN_WIDTH (session-header.ts): the activity pill is cut before it goes under. */
+  min-width: 56px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -163,6 +164,7 @@
 }
 
 .agents-detail-actions {
+  flex-shrink: 0;
   display: flex;
   gap: 8px;
 }
@@ -175,12 +177,40 @@
   padding: 7px 13px;
   font-size: 12.5px;
   font-weight: 600;
+  /* One line at every width: a label that does not fit is dropped, never wrapped
+     (file-panel-watch AC 14). */
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 5px;
   transition:
     color 0.12s,
     border-color 0.12s;
+}
+
+/* No room for the labels beside the file panel: the icons stay, as tall as before
+   (file-panel-watch AC 15). */
+.agents-detail-bar.compact {
+  gap: 8px;
+}
+
+.agents-detail-bar.compact .agents-detail-time {
+  padding-inline: 4px;
+}
+
+.agents-detail-bar.compact .agents-detail-actions {
+  gap: 4px;
+}
+
+.agents-detail-bar.compact .agents-detail-btn {
+  padding: 7px;
+}
+
+.agents-detail-bar.compact .agents-detail-btn-label {
+  /* Zero wide, not gone: its line keeps the button's height. */
+  width: 0;
+  margin-left: -5px;
+  overflow: hidden;
 }
 
 .agents-detail-btn:hover:not(:disabled) {
@@ -205,10 +235,26 @@
   padding: 9px 18px;
   border-bottom: 1px solid var(--border);
   background: var(--panel-2);
-  flex-wrap: wrap;
+}
+
+/* One line at every width: a second one would move the terminal when the file
+   panel opens (file-panel-watch AC 17). */
+.agents-strip-branch,
+.agents-strip-tag,
+.agents-strip-task-btn {
+  white-space: nowrap;
+}
+
+.agents-strip-tag,
+.agents-strip-task,
+.agents-strip-task-btn .task-pill {
+  flex-shrink: 0;
 }
 
 .agents-strip-branch {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
   font-size: 11.5px;
   color: var(--text-muted);
@@ -239,6 +285,7 @@
 
 .agents-strip-task-btn {
   min-width: 0;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   gap: 9px;

@@ -14,9 +14,10 @@ import type { UseFilePanels } from '../lib/use-file-panels'
 import { openWorktreeTarget } from '../lib/isolation-level'
 import { deriveAttribution, linkedPinFor } from '../lib/session-attribution'
 import { detailPillClass, detailPillText, detailPillTitle } from '../lib/session-activity'
+import { headerIsCompact } from '../lib/session-header'
 import { badgeTypeOf, stateClass, typeClass } from '../lib/task-pills'
 import { FilePanel } from './FilePanel'
-import { Icon } from './Icon'
+import { Icon, type IconName } from './Icon'
 import { PerfProfiler } from './PerfProfiler'
 import type { PickablePreset } from './PresetMenu'
 import { SessionRail } from './SessionRail'
@@ -246,9 +247,11 @@ function SessionDetail({
     else if (event.key === 'Escape') setEditing(false)
   }
 
+  const { barRef, compact } = useCompactHeader()
+
   return (
     <div className="agents-detail">
-      <header className="agents-detail-bar">
+      <header className={`agents-detail-bar${compact ? ' compact' : ''}`} ref={barRef}>
         <div className="agents-detail-tile" style={agentTileStyle(agents, session.agent)}>
           {session.agent.charAt(0)}
         </div>
@@ -308,57 +311,56 @@ function SessionDetail({
         />
         <div className="agents-detail-actions">
           {worktreeTarget !== null && (
-            <button
-              type="button"
-              className="agents-detail-btn"
-              title="Open this session's worktree in the Tree view (launch Explorer / Terminal / VS / VS Code)"
+            <HeaderButton
+              icon="external-link"
+              label="Open worktree"
+              hint="Open this session's worktree in the Tree view (launch Explorer / Terminal / VS / VS Code)"
+              compact={compact}
               onClick={() => onOpenWorktree(worktreeTarget)}
-            >
-              <Icon name="external-link" size={13} /> Open worktree
-            </button>
+            />
           )}
-          <button
-            type="button"
-            className="agents-detail-btn"
-            title="Duplicate session"
+          <HeaderButton
+            icon="copy"
+            label="Duplicate"
+            hint="Duplicate session"
+            compact={compact}
             onClick={() => onDuplicate(session.id)}
-          >
-            <Icon name="copy" size={13} /> Duplicate
-          </button>
+          />
           {/* Only a running Claude session whose hooks reported its id can
               fork; the button is absent otherwise (FORK-12, FORK-13). */}
           {session.forkable && (
-            <button
-              type="button"
-              className="agents-detail-btn"
-              title="Fork this conversation into a new session; this one keeps running"
+            <HeaderButton
+              icon="git-branch"
+              label="Fork"
+              hint="Fork this conversation into a new session; this one keeps running"
+              compact={compact}
               onClick={() => onFork(session.id)}
-            >
-              <Icon name="git-branch" size={13} /> Fork
-            </button>
+            />
           )}
           {running ? (
-            <button type="button" className="agents-detail-btn" onClick={() => onStop(session.id)}>
-              Stop
-            </button>
+            <HeaderButton
+              icon="stop-square"
+              label="Stop"
+              compact={compact}
+              onClick={() => onStop(session.id)}
+            />
           ) : (
-            <button
-              type="button"
-              className="agents-detail-btn"
+            <HeaderButton
+              icon="refresh"
+              label="Respawn"
+              compact={compact}
               disabled={session.pathMissing}
               onClick={() => onRespawn(session.id)}
-            >
-              <Icon name="refresh" size={13} /> Respawn
-            </button>
+            />
           )}
           {!running && (
-            <button
-              type="button"
-              className="agents-detail-btn red"
+            <HeaderButton
+              icon="trash"
+              label="Remove"
+              red
+              compact={compact}
               onClick={() => onRemove(session.id)}
-            >
-              <Icon name="trash" size={13} /> Remove
-            </button>
+            />
           )}
         </div>
       </header>
@@ -433,4 +435,80 @@ function SessionDetail({
       )}
     </div>
   )
+}
+
+interface HeaderButtonProps {
+  icon: IconName
+  label: string
+  /** The tooltip beside a label; an icon alone says its label instead (file-panel-watch AC 15). */
+  hint?: string
+  compact: boolean
+  disabled?: boolean
+  red?: boolean
+  onClick: () => void
+}
+
+/** One of the session header's buttons: an icon, and its label while there is room for it. */
+function HeaderButton({
+  icon,
+  label,
+  hint,
+  compact,
+  disabled,
+  red,
+  onClick
+}: HeaderButtonProps): JSX.Element {
+  return (
+    <button
+      type="button"
+      className={`agents-detail-btn${red ? ' red' : ''}`}
+      aria-label={label}
+      title={compact ? label : hint}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <Icon name={icon} size={13} />
+      <span className="agents-detail-btn-label">{label}</span>
+    </button>
+  )
+}
+
+/**
+ * Whether the header's buttons show only their icons (file-panel-watch AC 14,
+ * 15). Measured with the labels on, before the browser paints, whenever the
+ * header changes width or any of its parts does.
+ */
+function useCompactHeader(): { barRef: (bar: HTMLElement | null) => void; compact: boolean } {
+  const [bar, setBar] = useState<HTMLElement | null>(null)
+  const [compact, setCompact] = useState(false)
+
+  useEffect(() => {
+    if (!bar) return
+    const observer = new ResizeObserver(() => setCompact(measureCompact(bar)))
+    observer.observe(bar)
+    // The buttons change with the session: it stops, or it can fork.
+    const actions = bar.querySelector('.agents-detail-actions')
+    if (actions) observer.observe(actions)
+    return () => observer.disconnect()
+  }, [bar])
+
+  return { barRef: setBar, compact }
+}
+
+function measureCompact(bar: HTMLElement): boolean {
+  const was = bar.classList.contains('compact')
+  bar.classList.remove('compact')
+  const style = getComputedStyle(bar)
+  const width = (selector: string): number =>
+    bar.querySelector<HTMLElement>(selector)?.offsetWidth ?? 0
+  const widths = {
+    room: bar.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+    fixed:
+      width('.agents-detail-tile') +
+      width('.agents-detail-time') +
+      parseFloat(style.columnGap) * (bar.childElementCount - 1),
+    labelled: width('.agents-detail-actions')
+  }
+  if (was) bar.classList.add('compact')
+  return headerIsCompact(widths)
 }
