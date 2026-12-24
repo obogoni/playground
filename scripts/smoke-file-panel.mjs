@@ -545,8 +545,7 @@ try {
       gap: Math.max(...writes.slice(1).map((at, i) => at - writes[i])),
       reads: (await asked()).at.slice(from).map((at) => at - writes[0])
     }
-    if (process.env.BURSTS) console.log(JSON.stringify(burst))
-    if (process.env.BURSTS ? round > 25 : burst.gap < 200 || round === 5) break
+    if (burst.gap < 200 || round === 5) break
   }
   check(
     'W2 five writes 50 ms apart are read once',
