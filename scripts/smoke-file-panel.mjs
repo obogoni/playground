@@ -1,6 +1,8 @@
-/* File panel smoke (`.specs/features/file-panel/`): a real session in the real
- * app, Ctrl+clicks on paths printed in its terminal, and what the panel beside
- * it shows. Hand-run, never in CI (TESTING.md).
+/* File panel smoke (`.specs/features/file-panel/`, C rows, and
+ * `.specs/features/file-panel-watch/`, W rows): a real session in the real app,
+ * Ctrl+clicks on paths printed in its terminal, what the panel beside it shows,
+ * and what it does when those files change on disk. Hand-run, never in CI
+ * (TESTING.md).
  *
  * Run: npx electron-vite build
  *      node scripts/smoke-file-panel.mjs          (xvfb-run -a on a headless Linux)
@@ -14,7 +16,7 @@
  * panel, its reads and its watch are the app's on both.
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { checklist, launch, makeHome, REQUIRE, sleep, until, WINDOWS } from './smoke-app.mjs'
 
@@ -42,6 +44,7 @@ const FILES = {
 const ROW = { plan: 0, a: 1, other: 2, b: 3 }
 
 const place = makeHome(FILES, { direction: 'agents' })
+const at = (path) => join(place.repo, path)
 
 /** Off Windows: `links:*` answered from the disk, in the shapes main answers. */
 const FIX_LINKS = `(() => {
@@ -134,7 +137,12 @@ const PANEL = `(() => {
     flash: doc?.querySelector('.file-panel-flash') !== null,
     focus: document.activeElement?.closest('.file-panel') ? 'panel'
       : document.activeElement?.closest('.terminal-pane') ? 'terminal' : 'other',
-    toast: document.querySelector('.toast')?.textContent ?? null
+    toast: document.querySelector('.toast')?.textContent ?? null,
+    struck: [...panel.querySelectorAll('.file-panel-tab-name')]
+      .filter((e) => getComputedStyle(e).textDecorationLine === 'line-through')
+      .map((e) => e.textContent),
+    folded: doc?.querySelector('.md-front-matter')?.open === false,
+    drawn: doc?.querySelectorAll('.md-diagram[data-state=drawn]').length ?? 0
   }
 })()`
 const panel = () => q(PANEL)
@@ -163,6 +171,66 @@ const segment = (name) =>
   q(
     `[...document.querySelectorAll('.topbar-segment')].find((e) => e.textContent.trim() === '${name}').click()`
   )
+
+/** Counts what the panel asks main for: its reads, and the path it watches. */
+const COUNT = `(() => {
+  const { ipcMain } = ${REQUIRE}('electron')
+  globalThis.__asked = { reads: 0, watching: null }
+  for (const channel of ['panel:read', 'panel:watch']) {
+    const handler = ipcMain._invokeHandlers.get(channel)
+    ipcMain._invokeHandlers.set(channel, (event, req) => {
+      if (channel === 'panel:read') globalThis.__asked.reads++
+      else globalThis.__asked.watching = req.path
+      return handler(event, req)
+    })
+  }
+  return true
+})()`
+const asked = () => main.evaluate('globalThis.__asked')
+
+/** Puts the block that starts with `text` at the top of the rendered document. */
+const scrollTo = (text) =>
+  q(`(() => {
+    const scroller = document.querySelector('.file-panel-doc:not([hidden]) .markdown-view-scroller')
+    const block = [...scroller.querySelectorAll('.markdown-doc > *')].find((e) => e.textContent.trim() === ${JSON.stringify(text)})
+    scroller.scrollTop += block.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 4
+    return true
+  })()`)
+const write = (path, text) => writeFileSync(at(path), text)
+/** As agents write: a temporary file, renamed over the old one. */
+const replace = (path, text) => {
+  writeFileSync(at(`${path}.tmp`), text)
+  renameSync(at(`${path}.tmp`), at(path))
+}
+
+/** The session header and the terminal under it. */
+const header = () =>
+  q(`(() => {
+    const bar = document.querySelector('.agents-detail-bar')
+    const pane = document.querySelector('.agents-detail .terminal-pane')
+    const buttons = [...bar.querySelectorAll('.agents-detail-btn')]
+    return {
+      height: bar.getBoundingClientRect().height,
+      terminal: Math.round(pane.getBoundingClientRect().width),
+      terminalTop: pane.getBoundingClientRect().top,
+      fits: bar.scrollWidth <= bar.clientWidth,
+      title: Math.round(bar.querySelector('.agents-detail-title').getBoundingClientRect().width),
+      labels: buttons.map((b) => b.querySelector('.agents-detail-btn-label').getBoundingClientRect().width > 0),
+      icons: buttons.every((b) => b.querySelector('svg') !== null),
+      names: buttons.map((b) => b.getAttribute('aria-label')),
+      tips: buttons.map((b) => b.title)
+    }
+  })()`)
+
+/** Drags the panel's left edge to `x`, in window pixels. */
+async function dragEdge(x) {
+  const from = await q(`(() => {
+    const box = document.querySelector('.file-panel-resize').getBoundingClientRect()
+    return { x: box.left + 3, y: box.top + 300 }
+  })()`)
+  await mouse(from.x, from.y, { to: { x, y: from.y } })
+  await sleep(150)
+}
 
 /** Starts a shell that prints the paths, and shows it. */
 async function startSession() {
@@ -193,7 +261,9 @@ try {
     await q(
       `window.api.invoke('config:patch', { ui: { direction: 'agents', defaultShell: 'cmd' } })`
     )
-  await startSession()
+  await main.evaluate(COUNT)
+  const sessionId = await startSession()
+  const alone = await header()
 
   await clickRow(ROW.plan)
   let seen = await panelWhen((p) => p?.text.includes('After 60'))
@@ -252,6 +322,313 @@ try {
   )
   await button('Preview')
   await panelWhen((p) => p.top !== null)
+
+  /* ------------------------------------------------- the watch (W rows) -- */
+
+  const FINDINGS = 'Findings'
+  const withNew = PLAN.replace('Before 30', 'Before 30\n\nAdded above')
+  await scrollTo(FINDINGS)
+  await sleep(100)
+  const before = await panel()
+  let started = Date.now()
+  replace('docs/plan.md', withNew)
+  seen = await panelWhen((p) => p.text.includes('Added above'), 3000)
+  check(
+    'W1 a rename over the file shows its new text within 1 s',
+    seen.text.includes('Added above') && Date.now() - started < 1000,
+    `${Date.now() - started} ms`
+  )
+  check(
+    'W1 the update has no flash, no toast and no second tab',
+    !seen.flash && seen.toast === null && seen.tabs.length === 2
+  )
+  check(
+    'W4 the block at the top stays at the top when text is added above it',
+    seen.top.text === FINDINGS &&
+      Math.abs(seen.top.offset - before.top.offset) <= 1 &&
+      seen.scrollTop > before.scrollTop,
+    `${before.top.offset} then ${seen.top.offset} px, scrolled ${before.scrollTop} then ${seen.scrollTop}`
+  )
+
+  await scrollTo('After 10')
+  await sleep(100)
+  const onTen = await panel()
+  write('docs/plan.md', withNew.replace('After 10\n\n', ''))
+  seen = await panelWhen((p) => !p.text.includes('After 10'), 3000)
+  check(
+    'W4 the offset stays when the block at the top is gone',
+    seen.scrollTop === onTen.scrollTop && seen.top.text === 'After 11',
+    `${onTen.scrollTop} then ${seen.scrollTop}, at ${seen.top.text}`
+  )
+
+  write('docs/plan.md', '# Plan\n\nShort\n')
+  seen = await panelWhen((p) => p.text.includes('Short'), 3000)
+  check(
+    'W4 a version shorter than the offset shows its end',
+    seen.scrollTop === 0 && seen.text.includes('Short')
+  )
+
+  const fence = (id) => `\`\`\`mermaid\nflowchart TD\n  ${id} --> B --> C --> D\n\`\`\`\n\n`
+  const rich = `---\nsha: 1\n---\n${PLAN.replace('## Findings', `${fence('A')}## Findings`)}`
+  write('docs/plan.md', rich)
+  await panelWhen((p) => p.drawn === 1, 4000)
+  await q(`document.querySelector('.md-front-matter > summary').click()`)
+  await scrollTo(FINDINGS)
+  await sleep(100)
+  const onRich = await panel()
+  write('docs/plan.md', rich.replace('Before 3\n', `Before 3\n\n${fence('Z')}`))
+  await panelWhen((p) => p.drawn === 2, 4000)
+  await sleep(100)
+  seen = await panel()
+  check(
+    'W4 the reading point holds while a new diagram is drawn above it',
+    seen.drawn === 2 &&
+      seen.top.text === FINDINGS &&
+      Math.abs(seen.top.offset - onRich.top.offset) <= 1,
+    `${onRich.top.offset} then ${seen.top.offset} px`
+  )
+  check('W4 what the reader folded stays folded', onRich.folded && seen.folded)
+
+  write('docs/plan.md', PLAN)
+  await panelWhen((p) => p.drawn === 0, 3000)
+  await sleep(400)
+  let reads = (await asked()).reads
+  for (let i = 0; i < 5; i++) {
+    write('docs/plan.md', `${PLAN}\nburst ${i}\n`)
+    await sleep(50)
+  }
+  seen = await panelWhen((p) => p.text.includes('burst 4'), 3000)
+  await sleep(500)
+  check(
+    'W2 five writes 50 ms apart are read once',
+    (await asked()).reads === reads + 1 && seen.text.includes('burst 4'),
+    `${(await asked()).reads - reads} reads`
+  )
+  reads = (await asked()).reads
+  write('docs/plan.md.tmp', 'x')
+  write('docs/other.md', FILES['docs/other.md'])
+  await sleep(600)
+  check('W3 a write to another file of the folder reads nothing', (await asked()).reads === reads)
+
+  await scrollTo(FINDINGS)
+  await sleep(100)
+  const onDelete = await panel()
+  started = Date.now()
+  rmSync(at('docs/plan.md'))
+  seen = await panelWhen((p) => p.struck.length > 0, 3000)
+  check(
+    'W9 a deleted file strikes its tab within 1 s and keeps the text and the reading point',
+    seen.struck.join() === 'plan.md' &&
+      Date.now() - started < 1000 &&
+      seen.text === onDelete.text &&
+      seen.scrollTop === onDelete.scrollTop,
+    `${Date.now() - started} ms`
+  )
+  await shot('struck')
+  await button('Reload from Disk')
+  seen = await panelWhen((p) => p.toast !== null)
+  check(
+    'W11 Reload from Disk on it keeps the text and the strike, and says so',
+    seen.struck.length === 1 &&
+      seen.text === onDelete.text &&
+      seen.toast === `${seen.path} no longer exists`,
+    seen.toast ?? 'no toast'
+  )
+  await panelWhen((p) => p.toast === null)
+  await q(`(() => {
+    const box = document.querySelector('.file-panel-tab.deleted').getBoundingClientRect()
+    document.querySelector('.file-panel-tab.deleted').dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, clientX: box.left + 5, clientY: box.top + 5 }))
+  })()`)
+  await until(() => q(`document.querySelector('.file-tabs-menu') !== null`), 'the tab menu')
+  await q(
+    `[...document.querySelectorAll('.file-tabs-menu-item')].find((e) => e.textContent === 'Reveal in File Explorer').click()`
+  )
+  seen = await panelWhen((p) => p.toast !== null)
+  check(
+    'W12 Reveal on a struck tab says the file is gone',
+    seen.toast === `${seen.path} no longer exists`,
+    seen.toast ?? 'no toast'
+  )
+  started = Date.now()
+  write('docs/plan.md', withNew)
+  seen = await panelWhen((p) => p.struck.length === 0, 3000)
+  check(
+    'W10 a file that is back lifts the strike and shows its content within 1 s',
+    seen.struck.length === 0 &&
+      seen.text.includes('Added above') &&
+      Date.now() - started < 1000 &&
+      seen.top.text === FINDINGS,
+    `${Date.now() - started} ms`
+  )
+
+  write('docs/plan.md', Buffer.from([0x50, 0, 0x51]))
+  seen = await panelWhen((p) => p.text.includes('Binary file'), 3000)
+  const binary = seen.text
+  write('docs/plan.md', PLAN)
+  seen = await panelWhen((p) => p.text.includes('After 60'), 3000)
+  check(
+    'W6 a file that turns binary shows the placeholder, and the document when it is text again',
+    binary.includes('Binary file') && seen.text.includes('After 60') && seen.top.text === FINDINGS,
+    seen.top?.text
+  )
+
+  await tab('a.ts')
+  await panelWhen((p) => p.active === 'a.ts')
+  await sleep(300)
+  check('W8 the watch moves to the new active tab', (await asked()).watching.endsWith('a.ts'))
+  reads = (await asked()).reads
+  write('docs/plan.md', withNew)
+  await sleep(600)
+  check('W8 a tab that is not shown is not read', (await asked()).reads === reads)
+  await tab('plan.md')
+  seen = await panelWhen((p) => p.active === 'plan.md' && p.text.includes('Added above'))
+  check(
+    'W13 a tab shown again catches up at its reading point',
+    seen.text.includes('Added above') &&
+      seen.top.text === FINDINGS &&
+      Math.abs(seen.top.offset - before.top.offset) <= 1,
+    JSON.stringify(seen.top)
+  )
+  await segment('Files')
+  await until(async () => (await asked()).watching === null, 'the watch to stop')
+  check('W8 leaving Agents stops the watch', (await asked()).watching === null)
+  write('docs/plan.md', PLAN.replace('Before 30', 'Before 30\n\nWhile away\n\nand more'))
+  await segment('Agents')
+  seen = await panelWhen((p) => p?.text.includes('While away'))
+  check(
+    'W13 coming back to Agents catches up at the reading point too',
+    seen.text.includes('While away') &&
+      seen.top.text === FINDINGS &&
+      Math.abs(seen.top.offset - before.top.offset) <= 1,
+    JSON.stringify(seen.top)
+  )
+
+  await tab('a.ts')
+  await panelWhen((p) => p.active === 'a.ts' && p.lines.length > 0)
+  const opened = await panel()
+  const wheelAt = await q(
+    `(() => { const b = document.querySelector('.file-panel-body').getBoundingClientRect(); return { x: b.left + 200, y: b.top + 200 } })()`
+  )
+  for (let i = 0; i < 10; i++) {
+    await page.send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      ...wheelAt,
+      deltaX: 0,
+      deltaY: 200
+    })
+    await sleep(30)
+  }
+  await sleep(300)
+  const code = await panel()
+  write('src/a.ts', FILES['src/a.ts'] + lines(10, '// added').join('\n') + '\n')
+  await sleep(700)
+  seen = await panel()
+  check(
+    'W5 the first line in view stays when lines are added at the end',
+    seen.lines[0] === code.lines[0] && code.lines[0] > opened.lines[0],
+    `opened at ${opened.lines[0]}, scrolled to ${code.lines[0]}, then ${seen.lines[0]}`
+  )
+  await tab('plan.md')
+  await panelWhen((p) => p.active === 'plan.md')
+  await tab('a.ts')
+  seen = await panelWhen((p) => p.active === 'a.ts' && p.lines.length > 0)
+  await segment('Files')
+  await sleep(200)
+  await segment('Agents')
+  await panelWhen((p) => p !== null && p.lines.length > 0)
+  await sleep(300)
+  const back = await panel()
+  check(
+    'W13 a code tab comes back at the line it was read at',
+    seen.lines[0] === code.lines[0] && back.lines[0] === code.lines[0],
+    `${seen.lines[0]}, ${back.lines[0]}`
+  )
+  write('src/a.ts', lines(80, 'const y = 2 //').join('\n') + '\n')
+  seen = await panelWhen((p) => p.lines.length > 0 && p.lines.at(-1) <= 81, 3000)
+  check(
+    'W5 a version with fewer lines shows its last ones',
+    seen.lines.includes(80),
+    `lines ${seen.lines[0]} to ${seen.lines.at(-1)}`
+  )
+
+  /* ----------------------------------------------- the header (W14 to W17) -- */
+
+  // The most a header holds: a session that can fork has a fourth button.
+  await main.evaluate(`(() => {
+    const { ipcMain } = ${REQUIRE}('electron')
+    const list = ipcMain._invokeHandlers.get('sessions:list')
+    ipcMain._invokeHandlers.set('sessions:list', async (...args) =>
+      (await list(...args)).map((s) => ({ ...s, forkable: true, title: 'A session title that is longer than any header has room for' })))
+  })()`)
+  await q(
+    `window.api.invoke('sessions:set-task', { id: ${JSON.stringify(sessionId)}, task: null })`
+  )
+  await until(async () => (await header()).names.includes('Fork'), 'the Fork button')
+  const same = (h) => h.height === alone.height && h.terminalTop === alone.terminalTop && h.fits
+  const size = (width) =>
+    main
+      .evaluate(`${REQUIRE}('electron').BrowserWindow.getAllWindows()[0].setSize(${width}, 860)`)
+      .then(() => sleep(400))
+
+  await size(1700)
+  await dragEdge(5000)
+  let bar = await header()
+  check(
+    'W15 the buttons keep their labels while they fit',
+    bar.labels.every(Boolean) && same(bar),
+    `terminal ${bar.terminal} px, title ${bar.title}`
+  )
+  await size(1320)
+  await dragEdge(0)
+  bar = await header()
+  check(
+    'W16 a drag stops where the terminal keeps 420 px',
+    bar.terminal === 420,
+    `${bar.terminal} px`
+  )
+  check(
+    'W14 the header keeps one line and its height at the narrowest terminal',
+    same(bar) && bar.title > 0,
+    `${bar.height} px high, title ${bar.title} px`
+  )
+  check(
+    'W15 without room each button is its icon, with the label as tooltip and name',
+    bar.labels.every((l) => !l) &&
+      bar.icons &&
+      bar.names.every((name, i) => name && name === bar.tips[i]),
+    bar.names.join(', ')
+  )
+  await shot('narrow')
+  await size(1100)
+  bar = await header()
+  seen = await panel()
+  check(
+    'W16 the smallest window still fits both',
+    bar.terminal >= 420 && seen.width >= 320 && same(bar),
+    `${bar.terminal} and ${seen.width} px`
+  )
+  await dragEdge(5000)
+  seen = await panel()
+  check('W16 a drag stops where the panel keeps 320 px', seen.width === 320, `${seen.width} px`)
+  let steady = true
+  const area = await q(`document.querySelector('.agents-split').getBoundingClientRect().right`)
+  for (let width = 336; width >= 320; width -= 4) {
+    await dragEdge(area - width)
+    steady &&= same(await header())
+  }
+  check('W14 the header keeps its height at the widths in between', steady)
+
+  await q(`document.querySelectorAll('.file-panel-tab-close').forEach((e) => e.click())`)
+  await until(async () => (await panel()) === null, 'the panel to close')
+  await sleep(150)
+  bar = await header()
+  check(
+    'W17 closing the panel leaves the terminal at the same height',
+    same(bar),
+    `${alone.terminalTop} then ${bar.terminalTop}`
+  )
+  check('W8 closing the last tab stops the watch', (await asked()).watching === null)
 } finally {
   await shot('last')
   await close()
