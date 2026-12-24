@@ -601,11 +601,6 @@ const SCENARIOS = {
     const ended = back.find((s) => s.id === c.view.id)
     // Its shell stays at a prompt after the agent ends, as in any session.
     check('the one whose agent ended is still there with its prompt', ended?.status === 'running')
-    for (let i = 0; i < 8; i++) {
-      console.log('DBG', i * 250, JSON.stringify((await app.one(b.view.id)).activity ?? null))
-      await sleep(250)
-    }
-    console.log('DBG hooks', readFileSync(join(place.agents, `${b.agent.pid}.hooks`), 'utf8').replaceAll('\n', ' '), 'transcript', existsSync(join(place.agents, `${b.agent.pid}.jsonl`)))
     await sleep(500)
     check(
       'status comes from the transcript: ended turn is waiting (HCS-10)',

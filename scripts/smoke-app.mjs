@@ -169,7 +169,7 @@ export async function launch(place, extraEnv = {}) {
         XDG_DATA_HOME: join(place.home, '.local', 'share'),
         XDG_STATE_HOME: join(place.home, '.local', 'state')
       }
-  if (!WINDOWS) mkdirSync(own.XDG_RUNTIME_DIR, { mode: 0o700 })
+  if (!WINDOWS) mkdirSync(own.XDG_RUNTIME_DIR, { recursive: true, mode: 0o700 })
   const env = { ...process.env, ...own, ...extraEnv }
   delete env.ELECTRON_RUN_AS_NODE
   const child = spawn(
