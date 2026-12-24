@@ -1,11 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PersistedSession } from '../shared/config'
 import { ConfigStore } from './config-store'
 import type { PtyExit, PtyHandle, RecoveredTerminal } from './pty-port'
-import { RECOVERED_TITLE, SessionManager, type EmitFn } from './session-manager'
+import { INTERRUPT_LOOKS_MS, RECOVERED_TITLE, SessionManager, type EmitFn } from './session-manager'
 import type { TerminalRecord } from './terminal-record'
 import type { TurnState } from './transcript-status'
 
@@ -290,6 +290,67 @@ describe('SessionManager.followTranscripts (HCS-32)', () => {
     s.turns['/t'] = 'waiting'
     await s.manager.followTranscripts()
     expect(s.manager.list()[0].activity?.state).toBe('working')
+  })
+})
+
+describe('an interrupted turn (ACTV-28)', () => {
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
+  const ALL_LOOKS = INTERRUPT_LOOKS_MS.reduce((sum, ms) => sum + ms, 0)
+  const hook = (name: string, extra = {}): Record<string, unknown> => ({
+    hook_event_name: name,
+    session_id: 'c1',
+    transcript_path: '/t',
+    ...extra
+  })
+  /** A session in the middle of a tool, with the transcript saying so. */
+  async function working(): Promise<Setup> {
+    const s = setup({ seed: [SAVED], turns: { '/t': 'working' } })
+    await s.manager.recover([live(RECORD)])
+    s.manager.handleHookEvent('s1', hook('PreToolUse', { tool_name: 'Bash' }))
+    return s
+  }
+  const state = (s: Setup): string | undefined => s.manager.list()[0].activity?.state
+
+  it('waits for the user once the transcript has the interruption', async () => {
+    const s = await working()
+    s.manager.input('s1', '\x1b')
+    await vi.advanceTimersByTimeAsync(INTERRUPT_LOOKS_MS[0])
+    expect(state(s)).toBe('working')
+    s.turns['/t'] = 'waiting'
+    await vi.advanceTimersByTimeAsync(INTERRUPT_LOOKS_MS[1])
+    expect(state(s)).toBe('waiting')
+    expect(s.events.at(-1)).toEqual({
+      channel: 'session:activity',
+      payload: { id: 's1', activity: { state: 'waiting', subagents: 0 } }
+    })
+  })
+
+  it('stays working when Esc interrupted nothing', async () => {
+    const s = await working()
+    s.manager.input('s1', '\x1b')
+    await vi.advanceTimersByTimeAsync(ALL_LOOKS)
+    s.turns['/t'] = 'waiting'
+    await vi.advanceTimersByTimeAsync(ALL_LOOKS)
+    expect(state(s)).toBe('working')
+  })
+
+  it('does not look for it after another key', async () => {
+    const s = await working()
+    s.turns['/t'] = 'waiting'
+    s.manager.input('s1', '\x1b[A')
+    await vi.advanceTimersByTimeAsync(ALL_LOOKS)
+    expect(state(s)).toBe('working')
+  })
+
+  it('leaves the turn of a prompt sent right after it alone', async () => {
+    const s = await working()
+    s.turns['/t'] = 'waiting'
+    s.manager.input('s1', '\x1b')
+    s.manager.handleHookEvent('s1', hook('UserPromptSubmit', { prompt: 'go on' }))
+    await vi.advanceTimersByTimeAsync(ALL_LOOKS)
+    expect(state(s)).toBe('working')
   })
 })
 

@@ -7,6 +7,7 @@ import type { SessionTask } from '../shared/tasks'
 import { workCwdOf } from '../shared/worktree-match'
 import {
   applyHookEvent,
+  applyInterrupt,
   applyKeystroke,
   recoveredState,
   sameView,
@@ -17,7 +18,7 @@ import { ACTIVITY_TOKEN_ENV, TASK_URL_ENV } from './claude-hook-settings'
 import type { ConfigStore } from './config-store'
 import { diagnostics } from './diagnostics'
 import { editedPathOf } from './edited-path'
-import { isKeystroke } from './keystroke'
+import { isInterruptKey, isKeystroke } from './keystroke'
 import type { KnownWorktrees } from './known-worktrees'
 import type { PtyExit, PtyHandle, PtyPort, RecoveredTerminal } from './pty-port'
 import { SessionRingBuffer } from './session-ring-buffer'
@@ -147,6 +148,13 @@ function assertPrompt(prompt: string, adhocCommand: string | undefined): void {
  */
 export const SESSION_EXIT_WAIT_MS = 3000
 
+/**
+ * When to look in the transcript for the interruption after an Esc, each wait
+ * after the one before. Claude Code writes it at once (measured); the later
+ * looks are for a machine that is busy.
+ */
+export const INTERRUPT_LOOKS_MS = [200, 500, 1000, 2000, 4000]
+
 /** Title of a recovered terminal that carries none (HCS-18). */
 export const RECOVERED_TITLE = 'Recovered session'
 
@@ -174,6 +182,8 @@ interface RunningSession {
   transcriptPath: string | null
   /** The hook port the agent was started with; `null` when it reports no activity. */
   hookPort: number | null
+  /** The next look for an interruption in the transcript; `null` when none is due (ACTV-28). */
+  interruptLook: ReturnType<typeof setTimeout> | null
 }
 
 /**
@@ -482,6 +492,33 @@ export class SessionManager {
     // (ACTV-12). Mouse and focus reports ride this same channel, so they must
     // not answer for the user (ACTV-33).
     if (isKeystroke(data)) this.#setActivity(session, applyKeystroke(session.activity))
+    if (isInterruptKey(data)) this.#lookForInterrupt(session)
+  }
+
+  /**
+   * An interrupted turn fires no hook, not even `idle_prompt` later (measured on
+   * Claude Code 2.1.358), but it is written in the transcript. The key alone
+   * proves nothing, since Esc also closes a menu, so the transcript decides.
+   */
+  #lookForInterrupt(session: RunningSession, look = 0): void {
+    this.#dropInterruptLook(session)
+    if (look >= INTERRUPT_LOOKS_MS.length || session.activity?.view.state !== 'working') return
+    const timer = setTimeout(() => {
+      void this.#readTurn(session.transcriptPath ?? undefined).then((turn) => {
+        // A prompt, another Esc or the end of the run came meanwhile.
+        if (session.interruptLook !== timer) return
+        if (turn !== 'waiting') return this.#lookForInterrupt(session, look + 1)
+        session.interruptLook = null
+        this.#setActivity(session, applyInterrupt(session.activity))
+      })
+    }, INTERRUPT_LOOKS_MS[look])
+    timer.unref?.()
+    session.interruptLook = timer
+  }
+
+  #dropInterruptLook(session: RunningSession): void {
+    if (session.interruptLook !== null) clearTimeout(session.interruptLook)
+    session.interruptLook = null
   }
 
   /** A hook event for one session, routed here by the activity hook server. */
@@ -491,6 +528,8 @@ export class SessionManager {
       this.#starting.get(sessionId)?.push(payload)
       return
     }
+    // A new turn: the interruption being looked for is no longer the last word.
+    if (payload.hook_event_name === 'UserPromptSubmit') this.#dropInterruptLook(session)
     this.#setActivity(session, applyHookEvent(session.activity, payload))
     this.#follow(session, editedPathOf(payload))
     const transcript = payload.transcript_path
@@ -654,7 +693,8 @@ export class SessionManager {
       name: null,
       follow: Promise.resolve(),
       transcriptPath: null,
-      hookPort
+      hookPort,
+      interruptLook: null
     }
     handle.onData((data, reset) => {
       if (reset) session.buffer = new SessionRingBuffer()
@@ -719,6 +759,7 @@ export class SessionManager {
       // rejected, and the activity goes with the PTY (ACTV-08, ACTV-31).
       if (session.token !== null) this.deps.hooks?.revoke(session.token)
       session.activity = null
+      this.#dropInterruptLook(session)
       // No `session:name` push: the `session:status` refetch already renders
       // the stopped row without a name (SNAME-04).
       session.name = null
