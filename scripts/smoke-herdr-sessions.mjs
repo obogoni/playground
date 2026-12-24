@@ -7,27 +7,35 @@
  * Run: npx electron-vite build
  *      xvfb-run -a node scripts/smoke-herdr-sessions.mjs [scenario...]
  * Scenarios (all of them without arguments, one after the other):
- *      crash signal quit fallback port core lost switch
+ *      crash signal quit profiles fallback port core lost switch update updatequit
  * Env: SMOKE_EXE=<packaged app> runs that instead of the dev build;
  *      SMOKE_OLD_HC=<dir with herdr-core and hc.json> is needed by `switch`;
+ *      SMOKE_UPDATE=<dir with playground-0.1.0.AppImage>:<dir with a newer one and its
+ *      latest-linux.yml>, both built with a generic publish url of http://127.0.0.1:8766,
+ *      is needed by `update` and `updatequit`;
+ *      SMOKE_HOURS=1 lets `crash` run past the first time log save (65 s more);
  *      SMOKE_SHOTS=<dir> saves screenshots; SMOKE_KEEP=1 keeps the home.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import {
   appendFileSync,
   chmodSync,
+  cpSync,
+  createReadStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync
 } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import electron from 'electron'
 
@@ -176,18 +184,17 @@ const MAIN = `process.getBuiltinModule('module').createRequire(${JSON.stringify(
 
 let nextPort = Number(process.env.SMOKE_PORT) || 9500 + (process.pid % 400) * 2
 
-async function launch(place, extraEnv = {}) {
+async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
   const port = nextPort++
   const inspect = nextPort++
   const flags = [
     `--inspect=${inspect}`,
     ...(process.getuid() === 0 ? ['--no-sandbox'] : []),
-    `--user-data-dir=${place.userData}`,
+    ...(place.ownProfile ? [] : [`--user-data-dir=${place.userData}`]),
     `--remote-debugging-port=${port}`,
     '--disable-component-update',
     '--disable-background-networking'
   ]
-  const exe = process.env.SMOKE_EXE
   const started = Date.now()
   const child = spawn(exe ?? electron, exe ? flags : [ROOT, ...flags], {
     cwd: place.home,
@@ -241,15 +248,17 @@ async function launch(place, extraEnv = {}) {
       const opened = await page.evaluate(`(async () => {
         const id = ${JSON.stringify(id)}
         const wait = (ms) => new Promise((r) => setTimeout(r, ms))
-        const shown = () => window.__ev.find((e) => e.ch === 'session:data')?.p.id
-        const has = () => shown() === id
+        const has = () => window.__ev.some((e) => e.ch === 'session:data' && e.p.id === id)
         const rows = [...document.querySelectorAll('.session-rail-list [role=option]')]
         if (rows.some((r) => r.getAttribute('aria-selected') === 'true') && has()) return true
-        for (const row of rows) {
-          window.__ev = window.__ev.filter((e) => e.ch !== 'session:data')
-          row.click()
-          for (let i = 0; i < 80 && !shown(); i++) await wait(50)
-          if (has()) return true
+        // A pane can take long to lay out on a busy machine, hence the second, slower round.
+        for (const tries of [20, 100]) {
+          for (const row of rows) {
+            window.__ev = window.__ev.filter((e) => e.ch !== 'session:data')
+            row.click()
+            for (let i = 0; i < tries && !has(); i++) await wait(50)
+            if (has()) return true
+          }
         }
         return false
       })()`)
@@ -599,6 +608,31 @@ const SCENARIOS = {
     return app
   },
 
+  /** A dev run and the installed app, side by side on one account. */
+  async profiles(place) {
+    const other = { ...place, userData: join(place.home, '.config', 'Playground-other') }
+    mkdirSync(other.userData)
+    const app = await launch(place)
+    const second = await launch(other)
+    const a = await startClaude(place, app)
+    const b = await startClaude(other, second)
+    check(
+      'each has its own hook port, and its own sessions (HCS-08)',
+      a.agent.url !== b.agent.url &&
+        (await app.list()).length === 1 &&
+        (await second.list()).length === 1 &&
+        core(place).length === 2,
+      `${new URL(a.agent.url).port} and ${new URL(b.agent.url).port}, ${core(place).length} cores`
+    )
+    const { code } = await quit(second)
+    second.page.close()
+    check(
+      'quitting one leaves the other alone',
+      code === 0 && !alive(b.agent.pid) && alive(a.agent.pid) && core(place).length === 1
+    )
+    return app
+  },
+
   /** Without herdr-core sessions run in the PTY host, and the app says so. */
   async fallback(place) {
     place.env.PLAYGROUND_HC_DIR = join(place.home, 'nothing-here')
@@ -758,6 +792,118 @@ const SCENARIOS = {
     return app
   }
 }
+/** Two packaged builds and a feed of our own. */
+async function update(place, onQuit = false) {
+  const dirs = process.env.SMOKE_UPDATE?.split(':')
+  if (!dirs) return void console.log('    skipped: SMOKE_UPDATE is not set')
+  // The updater starts the new version with no arguments, so nothing may depend on one.
+  place.ownProfile = true
+  const seeded = join(place.userData, 'config.json')
+  place.userData = join(place.home, '.config', 'playground')
+  mkdirSync(place.userData)
+  cpSync(seeded, join(place.userData, 'config.json'))
+  place.env.ELECTRON_DISABLE_SANDBOX = '1'
+  place.env.APPIMAGE_EXTRACT_AND_RUN = '1'
+  const image = join(place.home, 'Playground.AppImage')
+  cpSync(join(dirs[0], 'playground-0.1.0.AppImage'), image)
+  let release = () => {}
+  const released = new Promise((resolve) => (release = resolve))
+  const feed = createHttpServer(async (req, res) => {
+    await released
+    const file = join(dirs[1], basename(new URL(req.url, 'http://x').pathname))
+    if (!existsSync(file)) return void res.writeHead(404).end()
+    res.writeHead(200, { 'content-length': statSync(file).size })
+    createReadStream(file).pipe(res)
+  }).listen(8766, '127.0.0.1')
+  try {
+    let app = await launch(place, {}, image)
+    check('the old version runs', (await app.invoke('app:version')) === '0.1.0')
+    const a = await startClaude(place, app)
+    await app.open(a.view.id)
+    await app.type(a.view.id, 'tick')
+    const main = await app.main()
+    await main.evaluate(`(() => {
+      const { Menu } = ${MAIN}
+      const build = Menu.buildFromTemplate
+      Menu.buildFromTemplate = (t) => { globalThis.__tray = t; return build.call(Menu, t) }
+    })()`)
+    release()
+    const labels = await until(
+      () => main.evaluate('globalThis.__tray?.map((i) => i.label) ?? null'),
+      60_000
+    )
+    check(
+      'once it is downloaded the tray offers it, between the other two (HCS-21)',
+      labels?.join() === 'Open Playground,Restart to update,Quit',
+      labels?.join(', ')
+    )
+    if (onQuit) {
+      main.close()
+      const { code } = await quit(app)
+      app.page.close()
+      check('Quit ends the app with an update downloaded', code === 0, `exit ${code}`)
+      await nothingLeft(place, 'and everything it started, the new version included (HCS-17)')
+      app = await launch(place, {}, image)
+      const now = await app.invoke('app:version')
+      check('the update was installed on exit (HCS-25)', now !== '0.1.0', now)
+      check('the session is stopped, with Respawn', (await app.one(a.view.id)).status === 'stopped')
+      return app
+    }
+    const at = Date.now()
+    main.evaluate('globalThis.__tray[1].click()').catch(() => {})
+    await sleep(200)
+    main.close()
+    app.page.close()
+    check('it restarts without asking (HCS-22)', (await app.exited) === 0)
+    const hooks = hooksOf(place, a.agent.pid).length
+    // The new version is up when it answers the agent on the same port.
+    const answered = await until(
+      async () => {
+        order(place, a.agent.pid, 'tool')
+        await sleep(300)
+        return hooksOf(place, a.agent.pid)
+          .slice(hooks)
+          .some((l) => l.endsWith('204'))
+      },
+      30_000,
+      200
+    )
+    check(
+      'the new version answers the same agent (HCS-09, HCS-22)',
+      answered && alive(a.agent.pid) && agentsOf(place).length === 1,
+      `${((Date.now() - at) / 1000).toFixed(1)} s after the click`
+    )
+    // Started by the updater, it has no debugging port: open it again to look inside.
+    for (const { pid, cmdline } of processesOf(place.home)) {
+      const program = cmdline.split(' ')[0]
+      if (basename(program) === 'playground' && !cmdline.includes('--type=')) {
+        process.kill(pid, 'SIGKILL')
+      }
+    }
+    await sleep(1500)
+    app = await launch(place, {}, image)
+    const version = await app.invoke('app:version')
+    check('it is the new version', version !== '0.1.0', version)
+    const back = await app.one(a.view.id)
+    await app.open(a.view.id)
+    await sleep(500)
+    const upTo = written(place, a.agent.pid)
+    await sleep(500)
+    const wrong = complete(await app.shown(a.view.id), upTo)
+    check(
+      'with the session running and every line of it (HCS-22)',
+      back?.status === 'running' && wrong === null,
+      wrong ?? `${upTo} lines`
+    )
+    return app
+  } finally {
+    feed.close()
+    feed.closeAllConnections()
+  }
+}
+SCENARIOS.update = (place) => update(place)
+SCENARIOS.updatequit = (place) => update(place, true)
+
 const page = (app, expression) => app.page.evaluate(expression)
 
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(SCENARIOS)
@@ -771,9 +917,9 @@ for (const name of wanted) {
       const running = (await app.list()).filter((s) => s.status === 'running').length
       const { asked, code } = await quit(app)
       check(
-        'Quit asks with the number of sessions (HCS-16)',
-        asked === `${running} running session(s) will be stopped. Quit anyway?`,
-        asked
+        running ? 'Quit asks with the number of sessions (HCS-16)' : 'Quit has nothing to ask',
+        asked === (running ? `${running} running session(s) will be stopped. Quit anyway?` : null),
+        asked ?? ''
       )
       check('the app ends', code === 0, `exit ${code}`)
       await nothingLeft(place, 'nothing it started is left (HCS-17)')
