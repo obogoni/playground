@@ -10,14 +10,12 @@
  * is an ad-hoc shell that prints a list of paths: no agent, no Claude account.
  * Env: SMOKE_KEEP=1 keeps the home; SMOKE_SHOTS=<dir> saves screenshots.
  *
- * On Windows everything is the app's own. Off Windows main cannot resolve a path
- * or host `pwsh.exe`, so the script stands in for both: a `pwsh.exe` on PATH that
- * runs bash, and `links:probe` and `links:target` answered from the disk. The
- * panel, its reads and its watch are the app's on both.
+ * Everything is the app's own on Windows and on Linux, where the session runs in bash.
  */
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { checklist, launch, makeHome, REQUIRE, sleep, until, WINDOWS } from './smoke-app.mjs'
 
 const { check, finish } = checklist()
@@ -42,7 +40,7 @@ const FILES = {
   'paths.txt': ['docs/plan.md', 'src/a.ts:42:7', 'docs/other.md', 'src/b.ts', ''].join('\n'),
   'notes/deep/x.md': '# Deep\n'
 }
-const ROW = { plan: 0, a: 1, other: 2, b: 3, deep: 4, short: 5 }
+const ROW = { plan: 0, a: 1, other: 2, b: 3, deep: 4, short: 5, linked: 5 }
 
 const place = makeHome(FILES, { direction: 'agents' })
 const at = (path) => join(place.repo, path)
@@ -58,43 +56,16 @@ function shortName(path) {
   const short = ran.stdout.trim()
   return short.includes('~') ? short : null
 }
+/** The hyperlink Claude Code writes for a path it names. */
+const OSC_LINK = `\u001b]8;;${pathToFileURL(at('docs/other.md'))}\u0007the other plan\u001b]8;;\u0007\n`
 const shortPlan = shortName(at('docs/plan.md'))
 writeFileSync(
   at('paths.txt'),
-  `${FILES['paths.txt']}notes/deep/x.md\n${shortPlan === null ? '' : `${shortPlan}\n`}`
+  `${FILES['paths.txt']}notes/deep/x.md\n${shortPlan === null ? '' : `${shortPlan}\n`}${WINDOWS ? '' : OSC_LINK}`
 )
 
-/** Off Windows: `links:*` answered from the disk, in the shapes main answers. */
-const FIX_LINKS = `(() => {
-  const { ipcMain } = ${REQUIRE}('electron')
-  const { statSync, realpathSync } = process.getBuiltinModule('fs')
-  const { resolve } = process.getBuiltinModule('path')
-  const kindOf = (path) => {
-    try { return statSync(path).isDirectory() ? 'dir' : 'file' } catch { return 'missing' }
-  }
-  ipcMain._invokeHandlers.set('links:probe', async (_event, { cwd, paths }) =>
-    paths.map((pathText) => ({ pathText, absolutePath: resolve(cwd, pathText), kind: kindOf(resolve(cwd, pathText)) })))
-  ipcMain._invokeHandlers.set('links:target', async (_event, { cwd, pathText, line, col }) => {
-    const path = resolve(cwd, pathText)
-    const kind = kindOf(path)
-    if (kind !== 'file') return { kind: kind === 'dir' ? 'external' : 'missing' }
-    return { kind: 'text', path: realpathSync.native(path), line: line ?? null, col: col ?? null }
-  })
-  return true
-})()`
-
-function shellEnv() {
-  if (WINDOWS) return {}
-  const bin = join(place.home, 'bin')
-  mkdirSync(bin)
-  // `pwsh.exe -NoExit -Command <line>`: run the line, then stay at a prompt.
-  writeFileSync(join(bin, 'pwsh.exe'), '#!/bin/bash\neval "$3"\nPS1="$ " exec bash --norc -i\n')
-  chmodSync(join(bin, 'pwsh.exe'), 0o755)
-  return { PATH: `${bin}${delimiter}${process.env.PATH}` }
-}
-
 const hasPwsh = !WINDOWS || spawnSync('where', ['pwsh.exe'], { windowsHide: true }).status === 0
-const { page, main, close } = await launch(place, shellEnv())
+const { page, main, close } = await launch(place)
 const q = (expression) => page.evaluate(expression)
 
 async function shot(name) {
@@ -122,12 +93,17 @@ async function mouse(x, y, { modifiers = 0, button = 'left', to = null } = {}) {
 }
 
 const CTRL = 2
-/** A click on a printed row; xterm keeps its hidden textarea on the cursor's cell. */
+/**
+ * A click on a printed row. xterm keeps its hidden textarea on the cursor's cell, but as
+ * tall as the font was when it was put there; a font that loads later makes rows taller,
+ * and the screen is always a whole number of them.
+ */
 async function clickRow(row, modifiers = CTRL) {
   const cell = await q(`(() => {
     const screen = document.querySelector('.terminal-pane .xterm-screen').getBoundingClientRect()
-    const cursor = document.querySelector('.terminal-pane .xterm-helper-textarea')
-    return { x: screen.left, y: screen.top, height: parseFloat(cursor.style.height) }
+    let height = parseFloat(document.querySelector('.terminal-pane .xterm-helper-textarea').style.height)
+    while (Math.abs(screen.height / height - Math.round(screen.height / height)) > 0.01) height++
+    return { x: screen.left, y: screen.top, height }
   })()`)
   await mouse(cell.x + 30, cell.y + cell.height * (row + 0.5), { modifiers })
 }
@@ -281,7 +257,6 @@ async function startSession() {
 }
 
 try {
-  if (!WINDOWS) await main.evaluate(FIX_LINKS)
   if (!hasPwsh)
     await q(
       `window.api.invoke('config:patch', { ui: { direction: 'agents', defaultShell: 'cmd' } })`
@@ -314,6 +289,16 @@ try {
     await panelWhen((p) => !p?.text.includes('Through the short name'), 3000)
     await closeAll()
   } else console.log('    SKIP  W7: no 8.3 short names here')
+  if (!WINDOWS) {
+    await clickRow(ROW.linked)
+    seen = await panelWhen((p) => p?.active === 'other.md' && p.text.length > 0)
+    check(
+      'C1 a Ctrl+click on a file hyperlink, as Claude Code writes them, opens it',
+      seen?.path === at('docs/other.md'),
+      seen?.path
+    )
+    await closeAll()
+  }
   await clickRow(ROW.deep)
   await panelWhen((p) => p?.active === 'x.md' && p.text.includes('Deep'))
   await sleep(200)

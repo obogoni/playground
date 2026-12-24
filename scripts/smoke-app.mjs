@@ -6,7 +6,15 @@
  * `close` removes (SMOKE_KEEP=1 keeps it). Hand-run, never in CI (TESTING.md).
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -126,20 +134,6 @@ async function connect(port, pick) {
 /** Electron's own modules, from an expression evaluated in the main process. */
 export const REQUIRE = `process.getBuiltinModule('module').createRequire(${JSON.stringify(join(ROOT, 'package.json'))})`
 
-/**
- * Off Windows only: main reports worktree paths with `\`, which no Linux call
- * finds. The Files handlers get them back with `/`; the renderer is untouched.
- */
-const FIX_PATHS = `(() => {
-  const { ipcMain } = ${REQUIRE}('electron')
-  for (const [channel, handler] of ipcMain._invokeHandlers) {
-    if (!channel.startsWith('files:')) continue
-    ipcMain._invokeHandlers.set(channel, (event, req, ...rest) =>
-      handler(event, req?.worktreePath ? { ...req, worktreePath: req.worktreePath.replaceAll('\\\\', '/') } : req, ...rest))
-  }
-  return true
-})()`
-
 /** Clicks the first element of `selector` whose text is `text`; false when there is none. */
 export const clickText = (selector, text) => `(() => {
   const el = [...document.querySelectorAll(${JSON.stringify(selector)})]
@@ -148,10 +142,35 @@ export const clickText = (selector, text) => `(() => {
   return !!el
 })()`
 
+/** Ends every process this home's environment was given to. */
+function endAllOf(home) {
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue
+    try {
+      if (readFileSync(`/proc/${entry}/environ`, 'utf8').includes(`HOME=${home}\0`))
+        process.kill(Number(entry), 'SIGKILL')
+    } catch {
+      // Gone, or not ours to read.
+    }
+  }
+}
+
 /** Launches the built app on `place`; `close` quits it and removes the folder. */
 export async function launch(place, extraEnv = {}) {
   const port = Number(process.env.SMOKE_PORT) || 9500 + (process.pid % 400) * 2
-  const env = { ...process.env, ...extraEnv }
+  // Off Windows the profile, herdr-core and the shell's start-up files are this home's.
+  const own = WINDOWS
+    ? {}
+    : {
+        HOME: place.home,
+        SHELL: '/bin/bash',
+        XDG_RUNTIME_DIR: join(place.home, 'run'),
+        XDG_CONFIG_HOME: join(place.home, '.config'),
+        XDG_DATA_HOME: join(place.home, '.local', 'share'),
+        XDG_STATE_HOME: join(place.home, '.local', 'state')
+      }
+  if (!WINDOWS) mkdirSync(own.XDG_RUNTIME_DIR, { mode: 0o700 })
+  const env = { ...process.env, ...own, ...extraEnv }
   delete env.ELECTRON_RUN_AS_NODE
   const child = spawn(
     electron,
@@ -176,6 +195,8 @@ export async function launch(place, extraEnv = {}) {
     await Promise.race([exited, sleep(5000)])
     if (child.exitCode === null) child.kill()
     await Promise.race([exited, sleep(5000)])
+    // `app.exit` is not a Quit: herdr-core and its sessions would outlive the app.
+    if (!WINDOWS) endAllOf(place.home)
     if (process.env.SMOKE_KEEP) console.log(`kept ${place.home}`)
     // Windows holds a watched folder for a moment after its process ends.
     else rmSync(place.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
@@ -185,7 +206,6 @@ export async function launch(place, extraEnv = {}) {
   try {
     page = await connect(port, (t) => t.type === 'page')
     main = await connect(port + 1, () => true)
-    if (!WINDOWS) await main.evaluate(FIX_PATHS)
     await until(() => page.evaluate(`document.querySelector('.topbar') !== null`), 'the top bar')
     return { page, main, close }
   } catch (err) {

@@ -65,8 +65,17 @@ export interface OpenTarget {
   anchor?: string | null
 }
 
-/** Case and separator blind: Windows paths name one file however they are spelled (AC 12). */
+/** A Linux path: Windows spells an absolute one with a drive or two backslashes. */
+function isPosix(path: string): boolean {
+  return path.startsWith('/')
+}
+
+/**
+ * Case and separator blind: Windows paths name one file however they are spelled
+ * (AC 12). On Linux case is part of the name.
+ */
 export function tabKeyOf(path: string): string {
+  if (isPosix(path)) return path.replace(/\/+$/, '')
   return path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
 }
 
@@ -234,7 +243,7 @@ export function fileNameOf(path: string): string {
 
 /** The path line's two parts (AC 18): only `folder` is cut with `…` when it does not fit. */
 export function splitPath(path: string): { folder: string; name: string } {
-  const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'))
+  const cut = Math.max(isPosix(path) ? -1 : path.lastIndexOf('\\'), path.lastIndexOf('/'))
   return { folder: path.slice(0, cut + 1), name: path.slice(cut + 1) }
 }
 
@@ -252,6 +261,7 @@ export function linkBaseOf(path: string): string {
 export function relativeInside(folder: string, path: string): string | null {
   const base = tabKeyOf(folder)
   const key = tabKeyOf(path)
+  if (isPosix(path)) return key.startsWith(`${base}/`) ? path.slice(base.length + 1) : null
   if (!key.startsWith(`${base}\\`)) return null
   return path.replace(/\//g, '\\').slice(base.length + 1)
 }

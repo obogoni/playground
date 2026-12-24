@@ -684,6 +684,7 @@ app.whenReady().then(() => {
   handle('shortcuts:launch', ({ tool, path }) => launcher.launch(tool, path))
 
   const linkOpener = new LinkOpener({
+    platform: process.platform,
     homedir,
     stat,
     openPath: (path) => shell.openPath(path),
@@ -706,6 +707,7 @@ app.whenReady().then(() => {
   handle('links:target', (request) =>
     panelTargetOf(
       {
+        platform: process.platform,
         homedir,
         stat,
         realpath: (path) => realpath(path),

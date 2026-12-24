@@ -73,6 +73,31 @@ describe('panelTargetOf: where a Ctrl+click goes (file-panel S1)', () => {
     })
   })
 
+  it('targets the same on Linux, where a path starts at / and case counts (AD-073)', async () => {
+    const deps = {
+      ...fakeDeps({ files: { '/home/dev/repo/docs/a b.md': {}, '/home/dev/notes.md': {} } }),
+      platform: 'linux' as const,
+      homedir: () => '/home/dev'
+    }
+    const text = (path: string, line: number | null = null): object => ({
+      kind: 'text',
+      path,
+      line,
+      col: null
+    })
+    const cwd = '/home/dev/repo'
+    const doc = '/home/dev/repo/docs/a b.md'
+    expect(await panelTargetOf(deps, { cwd, pathText: 'docs/a b.md' })).toEqual(text(doc))
+    expect(await panelTargetOf(deps, { cwd, pathText: doc })).toEqual(text(doc))
+    expect(await panelTargetOf(deps, { cwd, pathText: '~/notes.md' })).toEqual(
+      text('/home/dev/notes.md')
+    )
+    expect(
+      await panelTargetOf(deps, { fileUrl: 'file:///home/dev/repo/docs/a%20b.md#L7' })
+    ).toEqual(text(doc, 7))
+    expect(await panelTargetOf(deps, { cwd, pathText: 'Docs/a b.md' })).toEqual({ kind: 'missing' })
+  })
+
   it('C1 answers external for a non-local file URL and another scheme', async () => {
     const deps = fakeDeps({ files: { 'C:\\Repo\\a.ts': {} } })
     expect(await panelTargetOf(deps, { fileUrl: 'file://server/share/a.ts' })).toEqual({

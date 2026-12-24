@@ -12,6 +12,7 @@ import {
   panelLinkAction,
   panelOf,
   panelWidthFor,
+  relativeInside,
   revealLine,
   splitPath,
   tabKeyOf,
@@ -236,6 +237,18 @@ describe('tabMenuItems (AC 15)', () => {
     expect(relativeInside('c:/repo/', 'C:\\Repo\\src\\a.ts')).toBe('src\\a.ts')
     expect(relativeInside('C:\\Repo', 'C:\\Repository\\a.ts')).toBeNull()
     expect(relativeInside('C:\\Repo', 'C:\\Users\\dev\\x.md')).toBeNull()
+  })
+})
+
+describe('paths on Linux (AD-073)', () => {
+  it('keys, splits and shortens a path that starts at /', () => {
+    expect(tabKeyOf('/home/dev/a.md')).not.toBe(tabKeyOf('/home/dev/A.md'))
+    expect(tabKeyOf('/home/dev/')).toBe('/home/dev')
+    expect(splitPath('/home/dev/a\\b.md')).toEqual({ folder: '/home/dev/', name: 'a\\b.md' })
+    expect(relativeInside('/home/dev', '/home/dev/src/a.ts')).toBe('src/a.ts')
+    expect(relativeInside('/home/dev', '/home/developer/a.ts')).toBeNull()
+    expect(linkBaseOf('/home/dev/plan.md')).toBe('/home/dev')
+    expect(linkBaseOf('/plan.md')).toBe('/')
   })
 })
 

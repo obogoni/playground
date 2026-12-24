@@ -18,6 +18,8 @@ export const NON_TEXT_EXTENSIONS = [
 
 /** Every OS touch, injected so the unit tests run on fakes. */
 export interface PanelTargetDeps {
+  /** How paths are spelled; Windows when absent. */
+  platform?: NodeJS.Platform
   homedir(): string
   stat(path: string): Promise<{ isDirectory(): boolean; size: number }>
   /** `fs.realpath.native`: the long, on-disk form of the path (door 2). */
@@ -51,11 +53,11 @@ export async function panelTargetOf(
   let line: number | null
   let col: number | null
   if ('fileUrl' in request) {
-    const local = localFileOfUrl(request.fileUrl)
+    const local = localFileOfUrl(request.fileUrl, deps.platform)
     if (!local) return { kind: 'external' }
     ;({ path: absolutePath, line, col } = local)
   } else {
-    absolutePath = resolvePrinted(deps.homedir(), request.cwd, request.pathText)
+    absolutePath = resolvePrinted(deps.homedir(), request.cwd, request.pathText, deps.platform)
     line = request.line ?? null
     col = request.col ?? null
   }
