@@ -9,7 +9,7 @@
  *      node scripts/smoke-herdr-sessions.mjs [scenario...]                on Windows
  * Scenarios (all of them without arguments, one after the other):
  *      crash quit profiles fallback port core lost switch
- *      signal update updatequit (Linux only)  logoff (Windows only)
+ *      signal (Linux only)  logoff (Windows only)  update updatequit (SMOKE_UPDATE)
  * Env: SMOKE_EXE=<packaged app> runs that instead of the dev build;
  *      SMOKE_OLD_HC=<dir with herdr-core and hc.json> is needed by `switch`;
  *      SMOKE_UPDATE=<dir with playground-0.1.0.AppImage>:<dir with a newer one and its
@@ -49,7 +49,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const checks = []
 let scenario = ''
 function check(name, ok, detail = '') {
-  checks.push({ name, ok })
+  checks.push({ scenario, name, ok })
   const n = String(checks.length).padStart(2)
   console.log(`${n}. ${ok ? 'PASS' : 'FAIL'}  [${scenario}] ${name}${detail ? ` — ${detail}` : ''}`)
 }
@@ -82,6 +82,9 @@ const alive = (pid) => {
   }
 }
 
+/** Folders outside the home that an installed app uses (the update scenarios on Windows). */
+let installedIn = []
+
 /**
  * Every process whose environment or command line names this run's home. On
  * Windows only the command line can be read; everything a scenario starts has
@@ -101,7 +104,11 @@ function processesOf(home) {
     )
     return JSON.parse(stdout)
       .filter((p) => p.ProcessId !== process.pid)
-      .filter((p) => p.CommandLine.toLowerCase().includes(home.toLowerCase()))
+      .filter((p) =>
+        [home, ...installedIn].some((dir) =>
+          p.CommandLine.toLowerCase().includes(dir.toLowerCase())
+        )
+      )
       .map((p) => ({ pid: p.ProcessId, cmdline: p.CommandLine }))
   }
   const found = []
@@ -442,8 +449,8 @@ async function quit(app) {
   return { asked, code }
 }
 
-async function nothingLeft(place, name) {
-  const left = await until(() => processesOf(place.home).length === 0, 5000)
+async function nothingLeft(place, name, ms = 5000) {
+  const left = await until(() => processesOf(place.home).length === 0, ms)
   check(
     name,
     left !== null,
@@ -910,20 +917,49 @@ const SCENARIOS = {
     return app
   }
 }
-/** Two packaged builds and a feed of our own. */
+function oldImage(place, dir) {
+  place.userData = join(place.home, '.config', 'playground')
+  place.env.ELECTRON_DISABLE_SANDBOX = '1'
+  place.env.APPIMAGE_EXTRACT_AND_RUN = '1'
+  const image = join(place.home, 'Playground.AppImage')
+  cpSync(join(dir, 'playground-0.1.0.AppImage'), image)
+  return image
+}
+
+/**
+ * The installer asks Windows, not the environment, where to install, and starts
+ * the new version with the user's own environment. So this uses the account's
+ * real folders, and runs only on a machine made for it that never had Playground.
+ */
+function installOld(place, dir) {
+  const { LOCALAPPDATA, APPDATA } = process.env
+  const program = join(LOCALAPPDATA, 'Programs', 'playground')
+  const data = join(LOCALAPPDATA, 'Playground')
+  place.userData = join(APPDATA, 'playground')
+  if (!process.env.CI || [program, data, place.userData].some((path) => existsSync(path))) {
+    throw new Error('update runs on a clean CI machine only: it installs Playground')
+  }
+  Object.assign(place.env, { LOCALAPPDATA, APPDATA })
+  installedIn = [program, data, join(LOCALAPPDATA, 'playground-updater')]
+  const done = spawnSync(join(dir, 'playground-0.1.0-setup.exe'), ['/S'])
+  if (done.status !== 0) throw new Error(`installer: ${done.error ?? done.status}`)
+  return join(program, 'playground.exe')
+}
+
+/**
+ * Two packaged builds and a feed of our own: SMOKE_UPDATE is the folder of 0.1.0,
+ * the path separator, and the folder of the later one, both built with a generic
+ * feed at 127.0.0.1:8766.
+ */
 async function update(place, onQuit = false) {
-  const dirs = process.env.SMOKE_UPDATE?.split(':')
+  const dirs = process.env.SMOKE_UPDATE?.split(delimiter)
   if (!dirs) return void console.log('    skipped: SMOKE_UPDATE is not set')
   // The updater starts the new version with no arguments, so nothing may depend on one.
   place.ownProfile = true
   const seeded = join(place.userData, 'config.json')
-  place.userData = join(place.home, '.config', 'playground')
+  const image = WIN ? installOld(place, dirs[0]) : oldImage(place, dirs[0])
   mkdirSync(place.userData)
   cpSync(seeded, join(place.userData, 'config.json'))
-  place.env.ELECTRON_DISABLE_SANDBOX = '1'
-  place.env.APPIMAGE_EXTRACT_AND_RUN = '1'
-  const image = join(place.home, 'Playground.AppImage')
-  cpSync(join(dirs[0], 'playground-0.1.0.AppImage'), image)
   let release = () => {}
   const released = new Promise((resolve) => (release = resolve))
   const feed = createHttpServer(async (req, res) => {
@@ -960,7 +996,11 @@ async function update(place, onQuit = false) {
       const { code } = await quit(app)
       app.page.close()
       check('Quit ends the app with an update downloaded', code === 0, `exit ${code}`)
-      await nothingLeft(place, 'and everything it started, the new version included (HCS-17)')
+      await nothingLeft(
+        place,
+        'and everything it started, the new version included (HCS-17)',
+        WIN ? 120_000 : 5000 // the installer works after the app is gone
+      )
       app = await launch(place, {}, image)
       const now = await app.invoke('app:version')
       check('the update was installed on exit (HCS-25)', now !== '0.1.0', now)
@@ -983,7 +1023,7 @@ async function update(place, onQuit = false) {
           .slice(hooks)
           .some((l) => l.endsWith('204'))
       },
-      30_000,
+      WIN ? 120_000 : 30_000,
       200
     )
     check(
@@ -993,8 +1033,8 @@ async function update(place, onQuit = false) {
     )
     // Started by the updater, it has no debugging port: open it again to look inside.
     for (const { pid, cmdline } of processesOf(place.home)) {
-      const program = cmdline.split(' ')[0]
-      if (basename(program) === 'playground' && !cmdline.includes('--type=')) {
+      const program = basename(cmdline.split(' ')[0].replaceAll('"', ''))
+      if (/^playground(\.exe)?$/.test(program) && !cmdline.includes('--type=')) {
         process.kill(pid, 'SIGKILL')
       }
     }
@@ -1044,8 +1084,11 @@ for (const name of wanted) {
     }
   } catch (err) {
     check('the scenario ran to its end', false, err.stack)
-    console.log(readFileSync(join(place.home, 'app.log'), 'utf8').slice(-1500))
   } finally {
+    const log = join(place.home, 'app.log')
+    if (checks.some((c) => !c.ok && c.scenario === name) && existsSync(log)) {
+      console.log(readFileSync(log, 'utf8').slice(-1500))
+    }
     for (const { pid } of processesOf(place.home)) {
       try {
         process.kill(pid, 'SIGKILL')

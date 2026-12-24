@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, cp, mkdir, readdir, readFile, rename, rm } from 'node:fs/promises'
+import { chmod, cp, link, mkdir, readdir, readFile, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 /** The bundle's manifest, written by `scripts/hc-fetch.mjs`. */
@@ -64,12 +64,24 @@ export async function installHc(paths: HcInstallPaths): Promise<HcBuild> {
   await mkdir(join(paths.dataDir, 'hc'), { recursive: true })
   try {
     await cp(paths.bundleDir, staged, { recursive: true })
-    await rename(join(staged, bundledName(platform)), join(staged, hcFileName(platform)))
-    if (platform !== 'win32') await chmod(join(staged, hcFileName(platform)), 0o755)
+    if (platform === 'win32') {
+      // As hc's own installer lays it out: `hc update` replaces `herdr-core.exe`,
+      // and `hc.exe` with it only while the two are one file.
+      await link(join(staged, bundledName(platform)), join(staged, hcFileName(platform)))
+    } else {
+      await rename(join(staged, bundledName(platform)), join(staged, hcFileName(platform)))
+      await chmod(join(staged, hcFileName(platform)), 0o755)
+    }
     await rename(staged, dir).catch(async () => {
       // The folder is there with another build of the same version (a dev build
       // made again): replace the binary alone, which works under a running core.
-      await rename(join(staged, hcFileName(platform)), binary)
+      for (const name of new Set([bundledName(platform), hcFileName(platform)])) {
+        if (platform === 'win32') {
+          // A running file can be moved there, not replaced.
+          await rename(join(dir, name), join(dir, `${name}.${randomUUID()}.old`)).catch(() => {})
+        } else if (name !== hcFileName(platform)) continue
+        await rename(join(staged, name), join(dir, name))
+      }
     })
   } finally {
     await rm(staged, { recursive: true, force: true })

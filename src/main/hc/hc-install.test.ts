@@ -41,10 +41,23 @@ describe('installHc (HCS-07)', () => {
     if (process.platform !== 'win32') expect(statSync(build.binary).mode & 0o111).not.toBe(0)
   })
 
-  it('names it hc.exe on Windows', async () => {
+  it('names it hc.exe on Windows, one file with the herdr-core.exe an update replaces', async () => {
     bundle('0.1.23', 'binary', 'win32')
     const { binary } = await installHc({ bundleDir, dataDir, platform: 'win32' })
-    expect(binary).toBe(join(hcDir(dataDir, '0.1.23'), 'hc.exe'))
+    const dir = hcDir(dataDir, '0.1.23')
+    expect(binary).toBe(join(dir, 'hc.exe'))
+    expect(statSync(binary).ino).toBe(statSync(join(dir, 'herdr-core.exe')).ino)
+  })
+
+  it('replaces both names on Windows, moving the running files aside', async () => {
+    bundle('0.1.23', 'one', 'win32')
+    await installHc({ bundleDir, dataDir, platform: 'win32' })
+    writeFileSync(join(bundleDir, 'herdr-core.exe'), 'two')
+    const { binary } = await installHc({ bundleDir, dataDir, platform: 'win32' })
+    const dir = hcDir(dataDir, '0.1.23')
+    expect(readFileSync(binary, 'utf8')).toBe('two')
+    expect(statSync(binary).ino).toBe(statSync(join(dir, 'herdr-core.exe')).ino)
+    expect(readdirSync(dir).filter((f) => f.endsWith('.old'))).toHaveLength(2)
   })
 
   it('uses an identical copy as it is', async () => {
