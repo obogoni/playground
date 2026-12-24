@@ -13,6 +13,9 @@ import {
   type AgentDef
 } from './spawn-plan'
 
+/** What these need exists only on Windows: its shells, junctions, file locks or paths. */
+const WINDOWS = process.platform === 'win32'
+
 const CLAUDE: AgentDef = { name: 'Claude', command: 'claude', args: [] }
 
 describe('buildSpawnPlan', () => {
@@ -151,7 +154,7 @@ describe('buildPromptSpawnPlan', () => {
     )
   })
 
-  it(
+  it.skipIf(!WINDOWS)(
     'hands a real agent the prompt as one byte-identical argument after -- (APR-24)',
     { timeout: 30000 },
     async () => {

@@ -41,6 +41,9 @@ import {
   worktreeStatus
 } from './worktree-manager'
 
+/** What these need exists only on Windows: its shells, junctions, file locks or paths. */
+const WINDOWS = process.platform === 'win32'
+
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', args, { cwd, encoding: 'utf8' })
 
@@ -947,28 +950,31 @@ describe('createWorktree — path check (BSLG-25..39)', () => {
     expectLongPaths('false')
   })
 
-  it("returns git's fatal line when core.longpaths is not a boolean (BSLG-39)", async () => {
-    git(repo, 'config', 'core.longpaths', 'maybe')
-    try {
-      const result = await createWorktreeWith({ ...REAL_CREATE_DEPS, pathCheck: win32 })(
-        repo,
-        'user/dev/17-x',
-        'main',
-        IDS,
-        false,
-        undefined
-      )
+  it.skipIf(!WINDOWS)(
+    "returns git's fatal line when core.longpaths is not a boolean (BSLG-39)",
+    async () => {
+      git(repo, 'config', 'core.longpaths', 'maybe')
+      try {
+        const result = await createWorktreeWith({ ...REAL_CREATE_DEPS, pathCheck: win32 })(
+          repo,
+          'user/dev/17-x',
+          'main',
+          IDS,
+          false,
+          undefined
+        )
 
-      expect(result.ok).toBe(false)
-      const prefix = 'fatal: bad boolean config value'
-      expect(result.error?.slice(0, prefix.length)).toBe(prefix)
-      expect(existsSync(worktreePathFor(repo, 'user/dev/17-x', IDS))).toBe(false)
-    } finally {
-      // git refuses to run inside the repository now; reset the value from outside it.
-      git(root, 'config', '--file', join(repo, '.git', 'config'), 'core.longpaths', 'false')
+        expect(result.ok).toBe(false)
+        const prefix = 'fatal: bad boolean config value'
+        expect(result.error?.slice(0, prefix.length)).toBe(prefix)
+        expect(existsSync(worktreePathFor(repo, 'user/dev/17-x', IDS))).toBe(false)
+      } finally {
+        // git refuses to run inside the repository now; reset the value from outside it.
+        git(root, 'config', '--file', join(repo, '.git', 'config'), 'core.longpaths', 'false')
+      }
+      expectLongPaths('false')
     }
-    expectLongPaths('false')
-  })
+  )
 })
 
 describe('createWorktree — base refresh (WBR)', () => {

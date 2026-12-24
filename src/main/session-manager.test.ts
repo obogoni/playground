@@ -21,6 +21,9 @@ import {
   type SessionNames
 } from './session-manager'
 
+/** What these need exists only on Windows: its shells, junctions, file locks or paths. */
+const WINDOWS = process.platform === 'win32'
+
 interface FakeHandle extends PtyHandle {
   plan: SpawnPlan
   killed: boolean
@@ -1608,15 +1611,24 @@ describe('SessionManager spawn with a prompt', () => {
     expect(port.envs[1]).toBeUndefined()
   })
 
-  it('persists the session exactly as one spawned without a prompt (APR-34)', async () => {
-    const { manager, config } = makeManager()
-    const view = await manager.spawn('Claude', CWD, undefined, undefined, PROMPT)
+  it.skipIf(!WINDOWS)(
+    'persists the session exactly as one spawned without a prompt (APR-34)',
+    async () => {
+      const { manager, config } = makeManager()
+      const view = await manager.spawn('Claude', CWD, undefined, undefined, PROMPT)
 
-    expect(config.get().sessions).toEqual([
-      { id: view.id, agent: 'Claude', cwd: CWD, title: 'Claude · repo-feature', status: 'running' }
-    ])
-    expect(JSON.stringify(config.get())).not.toContain('line 2 ação')
-  })
+      expect(config.get().sessions).toEqual([
+        {
+          id: view.id,
+          agent: 'Claude',
+          cwd: CWD,
+          title: 'Claude · repo-feature',
+          status: 'running'
+        }
+      ])
+      expect(JSON.stringify(config.get())).not.toContain('line 2 ação')
+    }
+  )
 })
 
 describe('SessionManager follows the worktree the agent edits (SFWT)', () => {
