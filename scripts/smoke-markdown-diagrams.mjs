@@ -6,7 +6,7 @@
  * Run: npx electron-vite build
  *      node scripts/smoke-markdown-diagrams.mjs          (xvfb-run -a on a headless Linux)
  * It launches the BUILT app on a userData and a git repo of its own, in the
- * temp folder, and removes them at the end: no real workspace is touched.
+ * temp folder (`smoke-app.mjs`), and removes them: no real workspace is touched.
  * Env: SMOKE_KEEP=1 keeps that folder.
  *
  * Two rounds, the same document path both times (MarkdownView -> diagramDrawer
@@ -17,42 +17,12 @@
  *      Electron's own `protocol.handle`. Nothing else is replaced: DOMPurify,
  *      its config and the drawer are the app's.
  */
-import { spawn, spawnSync } from 'node:child_process'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync
-} from 'node:fs'
-import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import electron from 'electron'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { checklist, clickText, launch, makeHome, REQUIRE, ROOT, until } from './smoke-app.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const ASSETS = join(ROOT, 'out', 'renderer', 'assets')
-const WINDOWS = process.platform === 'win32'
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-
-const checks = []
-function check(name, ok, detail = '') {
-  checks.push({ name, ok })
-  console.log(
-    `${String(checks.length).padStart(2)}. ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`
-  )
-}
-async function until(pred, what, ms = 20_000) {
-  const start = Date.now()
-  for (;;) {
-    const value = await pred()
-    if (value) return value
-    if (Date.now() - start > ms) throw new Error(`timed out waiting for ${what}`)
-    await sleep(100)
-  }
-}
+const { check, finish } = checklist()
 
 /* ------------------------------------------------------------ the document -- */
 
@@ -106,96 +76,6 @@ function peleChunk() {
 
 /* ------------------------------------------------------------------ the app -- */
 
-function makeHome() {
-  // The long form: Windows' TEMP may be spelled with an 8.3 short name.
-  const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'md-smoke-')))
-  const repo = join(home, 'work', 'demo')
-  const userData = join(home, 'userData')
-  mkdirSync(join(repo, 'docs'), { recursive: true })
-  mkdirSync(userData, { recursive: true })
-  const git = (...args) => {
-    const ran = spawnSync(
-      'git',
-      ['-c', 'user.name=smoke', '-c', 'user.email=smoke@example.invalid', ...args],
-      { cwd: repo, windowsHide: true, encoding: 'utf8' }
-    )
-    if (ran.status !== 0) throw new Error(`git ${args[0]}: ${ran.stderr}`)
-  }
-  git('init', '-b', 'main')
-  writeFileSync(join(repo, 'docs', 'diagrams.md'), DOC)
-  git('add', '-A')
-  git('commit', '-m', 'docs')
-  writeFileSync(
-    join(userData, 'config.json'),
-    JSON.stringify({
-      ui: { direction: 'tree' },
-      workspaces: [{ id: join(home, 'work').toLowerCase(), path: join(home, 'work') }]
-    })
-  )
-  return { home, userData }
-}
-
-/** One CDP connection: the page's, or the main process's through the inspector. */
-async function connect(port, pick) {
-  const target = await until(async () => {
-    try {
-      return (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(pick)
-    } catch {
-      return null
-    }
-  }, `port ${port}`)
-  const ws = new WebSocket(target.webSocketDebuggerUrl)
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true })
-    ws.addEventListener('error', () => reject(new Error('CDP socket failed')), { once: true })
-  })
-  const pending = new Map()
-  let nextId = 1
-  ws.addEventListener('message', (event) => {
-    const msg = JSON.parse(event.data)
-    const waiting = pending.get(msg.id)
-    if (!waiting) return
-    pending.delete(msg.id)
-    if (msg.error) waiting.reject(new Error(msg.error.message))
-    else waiting.resolve(msg.result)
-  })
-  const send = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      const id = nextId++
-      pending.set(id, { resolve, reject })
-      ws.send(JSON.stringify({ id, method, params }))
-    })
-  const evaluate = async (expression) => {
-    const { result, exceptionDetails } = await send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true
-    })
-    if (exceptionDetails) {
-      throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
-    }
-    return result.value
-  }
-  return { send, evaluate, close: () => ws.close() }
-}
-
-/** Electron's own modules, from an expression evaluated in the main process. */
-const REQUIRE = `process.getBuiltinModule('module').createRequire(${JSON.stringify(join(ROOT, 'package.json'))})`
-
-/**
- * Off Windows only: main reports worktree paths with `\`, which no Linux call
- * finds. The Files handlers get them back with `/`; the renderer is untouched.
- */
-const FIX_PATHS = `(() => {
-  const { ipcMain } = ${REQUIRE}('electron')
-  for (const [channel, handler] of ipcMain._invokeHandlers) {
-    if (!channel.startsWith('files:')) continue
-    ipcMain._invokeHandlers.set(channel, (event, req, ...rest) =>
-      handler(event, req?.worktreePath ? { ...req, worktreePath: req.worktreePath.replaceAll('\\\\', '/') } : req, ...rest))
-  }
-  return true
-})()`
-
 const serveHostile = (chunk) => `(() => {
   const { net, protocol } = ${REQUIRE}('electron')
   protocol.handle('file', (request) =>
@@ -208,20 +88,16 @@ const serveHostile = (chunk) => `(() => {
   return true
 })()`
 
-const click = (selector, text) => `(() => {
-  const el = [...document.querySelectorAll(${JSON.stringify(selector)})]
-    .find((e) => (e.textContent ?? '').trim() === ${JSON.stringify(text)})
-  el?.click()
-  return !!el
-})()`
-
 /** Tree -> the worktree -> Files -> docs/diagrams.md, then every fence settled. */
 async function openDocument(page) {
-  await until(() => page.evaluate(click('.sidebar-worktree-branch', 'main')), 'the worktree row')
-  await until(() => page.evaluate(click('.topbar-segment', 'Files')), 'the Files segment')
-  await until(() => page.evaluate(click('.file-tree-mode', 'Folder')), 'the Folder lens')
-  await until(() => page.evaluate(click('.file-tree-name', 'docs')), 'the docs folder')
-  await until(() => page.evaluate(click('.file-tree-name', 'diagrams.md')), 'diagrams.md')
+  await until(
+    () => page.evaluate(clickText('.sidebar-worktree-branch', 'main')),
+    'the worktree row'
+  )
+  await until(() => page.evaluate(clickText('.topbar-segment', 'Files')), 'the Files segment')
+  await until(() => page.evaluate(clickText('.file-tree-mode', 'Folder')), 'the Folder lens')
+  await until(() => page.evaluate(clickText('.file-tree-name', 'docs')), 'the docs folder')
+  await until(() => page.evaluate(clickText('.file-tree-name', 'diagrams.md')), 'diagrams.md')
   await until(
     () =>
       page.evaluate(`(() => {
@@ -245,27 +121,10 @@ const FORBIDDEN = ['script', 'style', 'foreignobject', 'a', 'div', 'img']
 
 async function run() {
   const chunk = peleChunk()
-  const place = makeHome()
-  const port = Number(process.env.SMOKE_PORT) || 9500 + (process.pid % 400) * 2
-  const env = { ...process.env }
-  delete env.ELECTRON_RUN_AS_NODE
-  const child = spawn(
-    electron,
-    [
-      ROOT,
-      `--inspect=${port + 1}`,
-      `--remote-debugging-port=${port}`,
-      `--user-data-dir=${place.userData}`,
-      ...(!WINDOWS && process.getuid() === 0 ? ['--no-sandbox'] : [])
-    ],
-    { env, stdio: 'ignore' }
+  const { page, main, close } = await launch(
+    makeHome({ 'docs/diagrams.md': DOC }, { direction: 'tree' })
   )
-  const exited = new Promise((resolve) => child.once('exit', resolve))
   try {
-    const page = await connect(port, (t) => t.type === 'page')
-    const main = await connect(port + 1, () => true)
-    if (!WINDOWS) await main.evaluate(FIX_PATHS)
-
     const raw = await page.evaluate(
       `import(new URL('assets/${chunk.file}', location.href).href)
          .then((chunk) => chunk${chunk.name ? `.${chunk.name}` : ''}.renderAsync(${JSON.stringify(DOC.split('```mermaid\n')[1].split('```')[0])}))
@@ -307,7 +166,7 @@ async function run() {
           .catch(() => false),
       'the page after the reload'
     )
-    await page.evaluate(click('.topbar-segment', 'Tree'))
+    await page.evaluate(clickText('.topbar-segment', 'Tree'))
     const hostile = (await openDocument(page))[0]
     check(
       'C18 the hostile diagram is the one drawn',
@@ -339,20 +198,10 @@ async function run() {
       'C18 nothing of the hostile diagram ran',
       (await page.evaluate('window.__pwned ?? null')) === null
     )
-    await main.evaluate(`setTimeout(() => ${REQUIRE}('electron').app.exit(0), 50), true`)
-    page.close()
-    main.close()
   } finally {
-    await Promise.race([exited, sleep(5000)])
-    if (child.exitCode === null) child.kill()
-    await Promise.race([exited, sleep(5000)])
-    if (process.env.SMOKE_KEEP) console.log(`kept ${place.home}`)
-    // Windows holds a watched folder for a moment after its process ends.
-    else rmSync(place.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+    await close()
   }
 }
 
 await run()
-const failed = checks.filter((c) => !c.ok)
-console.log(`\n${checks.length - failed.length} pass, ${failed.length} fail`)
-process.exit(failed.length === 0 ? 0 : 1)
+finish()
