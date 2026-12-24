@@ -1,15 +1,17 @@
 # markdown-view proofs
 
-**HEAD**: 28f60fb
+**HEAD**: 37bec9f
 **Tree**: clean
 **Shell**: /bin/sh
-**Result**: 50 pass, 1 fail
+**Result**: 62 pass, 0 fail
+
+The unit and app rows were run on this HEAD, on Linux. The walk rows and C3's picture are the author's walk recorded in `checks.md`; they were not walked again: since then only `renderDocument`'s reading of line 1 changed (C40, C41).
 
 | Check | Proof | Result |
 | --- | --- | --- |
 | C1 | `run unit / ✓ C1 draws headings with an anchor, a table and inline code` | pass |
 | C2 | `run unit / ✓ C2 picks the markdown viewer for .md and .markdown only` | pass |
-| C3 | `browser - open a .md with headings, a table, inline code, a task list and a mermaid fence in a Files tab, save` | **diverges** (screens.md) |
+| C3 | `browser - open a .md with headings, a table, inline code, a task list and a mermaid fence in a Files tab, save captures/` | pass |
 | C4 | `run unit / ✓ C4 keeps a view choice per open tab and forgets it on close` | pass |
 | C4 | `walk - press Show source on a .md tab, switch to another .md tab and back, close and reopen` | pass (Walked) |
 | C5 | `run unit / ✓ C5 emits nothing editable` | pass |
@@ -23,6 +25,7 @@
 | C9 | `walk - a  ts  block shows coloured tokens, a  foo  block plain text` | pass (Walked) |
 | C10 | `run unit / ✓ C10 keeps the placeholders for a .md that is not text` | pass |
 | C11 | `run unit / ✓ C11 draws a flowchart and a sequence diagram` | pass |
+| C11 | `run app / PASS  C11 a flowchart and a sequence diagram are drawn in the document` | pass |
 | C12 | `run unit / ✓ C12 keeps the diagram colours as theme variables` | pass |
 | C12 | `walk - toggle the app theme with a diagram on screen; it takes the new colours` | pass (Walked) |
 | C13 | `run unit / ✓ C13 reports a broken fence and draws the others` | pass |
@@ -31,7 +34,12 @@
 | C16 | `run unit / ✓ renders an https link with its address in data-href and no href` | pass |
 | C16 | `run unit / ✓ never emits an event attribute or an href, and gives data-href to https only` | pass |
 | C17 | `walk - in Uncommitted mode, open the diff of a changed .md` | pass (Walked) |
-| C18 | `run unit / ✓ C18 strips scripts, foreign content, links and handlers from a diagram` | pass |
+| C18 | `run app / PASS  C18 the hostile diagram is the one drawn` | pass |
+| C18 | `run app / PASS  C18 no script, style, foreign content, link or image is left` | pass |
+| C18 | `run app / PASS  C18 no event handler is left` | pass |
+| C18 | `run app / PASS  C18 no address of the hostile diagram is left` | pass |
+| C18 | `run app / PASS  C18 the drawing and its theme variables stay` | pass |
+| C18 | `run app / PASS  C18 nothing of the hostile diagram ran` | pass |
 | C19 | `run unit / ✓ C19 slugs headings as GitHub does, accents stripped` | pass |
 | C19 | `run unit / ✓ C19 classifies a same-file anchor` | pass |
 | C19 | `walk - click [x](#problem) and it scrolls to the heading` | pass (Walked) |
@@ -51,32 +59,56 @@
 | C32 | `walk - click a broken diagram's error block` | pass (Walked) |
 | C33 | `run unit / ✓ C33 reports every fence when the renderer fails to load` | pass |
 | C34 | `run unit / ✓ C34 every drawn diagram passes through the sanitizer` | pass |
+| C34 | `run app / PASS  C34 pele itself draws the click link the page must not get` | pass |
+| C34 | `run app / PASS  C34 a drawn diagram reaches the page through the sanitizer` | pass |
 | C35 | `run unit / ✓ C35 never gives two headings one anchor` | pass |
 | C36 | `run unit / ✓ C36 zooming out keeps the point under the pointer` | pass |
 | C37 | `walk - zoom in twice, drag, press Fit to screen` | pass (Walked) |
 | C38 | `walk - open a binary, a too-large and a missing .md` | pass (Walked) |
 | C39 | `walk - read the broken fence's error block` | pass (Walked) |
+| C39 | `run app / PASS  C39 a broken fence shows its message, then its source` | pass |
+| C40 | `run unit / ✓ C40 reads a document that starts with a byte order mark` | pass |
+| C41 | `run unit / ✓ C41 closes an empty front matter at the next line` | pass |
 | Build | `npm run typecheck` | pass |
 | Build | `npm run lint` | pass |
 
 ## Output
 
-`Run unit` - exit 0
+`Run unit`
 
 ```
- ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C11 draws a flowchart and a sequence diagram 40ms
- ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C12 keeps the diagram colours as theme variables 6ms
- ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C13 reports a broken fence and draws the others 4ms
- ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C15 loads the diagram renderer only for a mermaid fence 1ms
- ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C33 reports every fence when the renderer fails to load 0ms
- ✓ src/renderer/src/lib/diagram.test.ts > diagram sanitizing (Landing 2) > C18 strips scripts, foreign content, links and handlers from a diagram 2ms
- ✓ src/renderer/src/lib/diagram.test.ts > svgNaturalSize > reads the size from width and height, else the viewBox 0ms
- ✓ src/renderer/src/lib/diagram.test.ts > the sanitizer on the drawing path (Landing 2) > C34 every drawn diagram passes through the sanitizer 1ms
+ ✓ src/renderer/src/lib/markdown-links.test.ts > headingSlug (AC 16) > C19 slugs headings as GitHub does, accents stripped 4ms
+ ✓ src/renderer/src/lib/markdown-links.test.ts > headingSlug (AC 16) > normalizes an anchor to the form headings carry 1ms
+ ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C19 classifies a same-file anchor 1ms
+ ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C20 opens a file inside the worktree in a Files tab 1ms
+ ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > reads a leading slash from the worktree root and decodes the path 0ms
+ ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C21 sends a file outside the worktree to the OS 0ms
+ ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C22 toasts a missing target and opens nothing 0ms
+ ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C23 sends an https link to the browser 0ms
+ ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C24 does nothing for any other scheme 1ms
+ ✓ src/renderer/src/lib/markdown-view.test.ts > viewerFor (AC 1, AC 8) > C2 picks the markdown viewer for .md and .markdown only 2ms
+ ✓ src/renderer/src/lib/markdown-view.test.ts > viewerFor (AC 1, AC 8) > C10 keeps the placeholders for a .md that is not text 1ms
+ ✓ src/renderer/src/lib/markdown-view.test.ts > languageForFence (AC 7) > C9 resolves a fence language against Monaco's languages 1ms
+ ✓ src/renderer/src/lib/markdown-view.test.ts > source tabs (AC 2) > C4 keeps a view choice per open tab and forgets it on close 0ms
 
  Test Files  5 passed (5)
-      Tests  48 passed (48)
-   Start at  18:57:46
-   Duration  888ms (transform 211ms, setup 0ms, import 369ms, tests 82ms, environment 612ms)
+      Tests  49 passed (49)
+   Start at  02:42:23
+   Duration  770ms (transform 355ms, setup 0ms, import 677ms, tests 199ms, environment 1ms)
+```
 
-Not implemented: HTMLCanvasElement's getContext() method: without installing the @napi-rs/canvas npm package
+`Run app`
+
+```
+1. PASS  C34 pele itself draws the click link the page must not get
+ 2. PASS  C11 a flowchart and a sequence diagram are drawn in the document — 12 and 25 elements
+ 3. PASS  C34 a drawn diagram reaches the page through the sanitizer
+ 4. PASS  C39 a broken fence shows its message, then its source
+ 5. PASS  C18 the hostile diagram is the one drawn — label
+ 6. PASS  C18 no script, style, foreign content, link or image is left
+ 7. PASS  C18 no event handler is left
+ 8. PASS  C18 no address of the hostile diagram is left
+ 9. PASS  C18 the drawing and its theme variables stay — --pele-bg:#fff;color:var(--pele-fg)
+10. PASS  C18 nothing of the hostile diagram ran
+10 pass, 0 fail
 ```
