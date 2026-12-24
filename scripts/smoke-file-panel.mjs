@@ -39,12 +39,30 @@ const FILES = {
   'src/a.ts': `${lines(200, 'const x = 1 //').join('\n')}\n`,
   'src/b.ts': 'export const b = 1\n',
   // What the session prints, one path a line, so a row of the terminal is a path.
-  'paths.txt': ['docs/plan.md', 'src/a.ts:42:7', 'docs/other.md', 'src/b.ts', ''].join('\n')
+  'paths.txt': ['docs/plan.md', 'src/a.ts:42:7', 'docs/other.md', 'src/b.ts', ''].join('\n'),
+  'notes/deep/x.md': '# Deep\n'
 }
-const ROW = { plan: 0, a: 1, other: 2, b: 3 }
+const ROW = { plan: 0, a: 1, other: 2, b: 3, deep: 4, short: 5 }
 
 const place = makeHome(FILES, { direction: 'agents' })
 const at = (path) => join(place.repo, path)
+
+/** The 8.3 spelling of `path`, or null off Windows and on a drive that keeps none. */
+function shortName(path) {
+  if (!WINDOWS) return null
+  const ran = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${path}") do @echo %~sI`], {
+    windowsHide: true,
+    windowsVerbatimArguments: true,
+    encoding: 'utf8'
+  })
+  const short = ran.stdout.trim()
+  return short.includes('~') ? short : null
+}
+const shortPlan = shortName(at('docs/plan.md'))
+writeFileSync(
+  at('paths.txt'),
+  `${FILES['paths.txt']}notes/deep/x.md\n${shortPlan === null ? '' : `${shortPlan}\n`}`
+)
 
 /** Off Windows: `links:*` answered from the disk, in the shapes main answers. */
 const FIX_LINKS = `(() => {
@@ -250,7 +268,7 @@ async function startSession() {
   await until(
     () =>
       q(`parseFloat(document.querySelector('.terminal-pane .xterm-helper-textarea')?.style.top) >=
-         3.5 * parseFloat(document.querySelector('.terminal-pane .xterm-helper-textarea')?.style.height)`),
+         4.5 * parseFloat(document.querySelector('.terminal-pane .xterm-helper-textarea')?.style.height)`),
     'the printed paths'
   )
   return view.id
@@ -730,6 +748,31 @@ try {
     `${alone.terminalTop} then ${bar.terminalTop}`
   )
   check('W8 closing the last tab stops the watch', (await asked()).watching === null)
+
+  /* ----------------------------- what only a real disk says (W7, folders) -- */
+
+  await size(1700)
+  if (shortPlan !== null) {
+    await clickRow(ROW.short)
+    seen = await panelWhen((p) => p?.active === 'plan.md' && p.text.includes('After 60'))
+    write('docs/plan.md', `${PLAN}\nThrough the short name\n`)
+    seen = await panelWhen((p) => p?.text.includes('Through the short name'), 3000)
+    check(
+      'W7 a file opened by its 8.3 short name is followed by its long one',
+      seen?.text.includes('Through the short name') && seen.path === at('docs/plan.md'),
+      `${shortPlan} is ${seen?.path}`
+    )
+  } else console.log('    SKIP  W7: no 8.3 short names here')
+  await clickRow(ROW.deep)
+  await panelWhen((p) => p?.active === 'x.md' && p.text.includes('Deep'))
+  await sleep(200)
+  let refused = ''
+  try {
+    renameSync(at('notes'), at('notes-old'))
+  } catch (err) {
+    refused = err.code
+  }
+  check('W9 a folder above the file on screen can still be renamed', refused === '', refused)
 } finally {
   await shot('last')
   await close()
