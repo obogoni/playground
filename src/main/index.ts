@@ -73,6 +73,7 @@ import { scrubAuthEnv } from './scrub-auth-env'
 import { SessionManager, type ActivityHooks, type EmitFn } from './session-manager'
 import { LinkOpener } from './link-opener'
 import { panelTargetOf } from './panel-target'
+import { PanelWatcher } from './panel-watcher'
 import { SessionNamePoller } from './session-name-poller'
 import { SessionNotifier } from './session-notifier'
 import { UnseenBadge } from './unseen-badge'
@@ -620,6 +621,17 @@ app.whenReady().then(() => {
     shell.showItemInFolder(path)
     return { ok: true }
   })
+  // The panel's active tab follows the disk (file-panel-watch): one watch at a time.
+  const panelWatcher = new PanelWatcher({
+    watch: watchPort,
+    schedule: timerScheduler,
+    exists: async (path) => (await stat(path)).isFile(),
+    emit: (event) => {
+      if (mainWindow) emit(mainWindow.webContents, 'panel:changed', event)
+    }
+  })
+  handle('panel:watch', ({ path }) => panelWatcher.select(path))
+  onWillQuit(() => panelWatcher.select(null))
 
   const adoGateway = new AdoGateway()
   const taskBoard = new TaskBoard(configStore, adoGateway)

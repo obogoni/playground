@@ -81,6 +81,11 @@
   color: var(--text);
 }
 
+/* file-panel-watch AC 9: the file is gone; its last text is still readable below. */
+.file-panel-tab.deleted .file-panel-tab-name {
+  text-decoration: line-through;
+}
+
 .file-panel-tab-close {
   display: flex;
   align-items: center;

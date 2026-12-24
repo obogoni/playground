@@ -30,7 +30,7 @@ import type {
 } from './files'
 import type { CommitLists, GitOp, GitOpResult, SyncState } from './git'
 import type { ProbeResult } from './links'
-import type { PanelTarget, PanelTargetRequest } from './panel'
+import type { PanelChanged, PanelTarget, PanelTargetRequest } from './panel'
 import type { LoginItemResult, LoginItemState } from './login-item'
 import type { PromptEntry } from './prompt-template'
 import type { AgentPreset, AgentPresetChangeResult, AgentPresetListing } from './agent-presets'
@@ -90,6 +90,8 @@ export interface IpcContract {
   'panel:read': { req: { path: string }; res: FileContent }
   /** Opens Explorer with the file selected (the panel tab's "Reveal in File Explorer"). */
   'panel:reveal': { req: { path: string }; res: LaunchResult }
+  /** Watches the file of the panel's active tab, one at a time; `null` stops (file-panel-watch door 1). */
+  'panel:watch': { req: { path: string | null }; res: void }
   /** git worktree add at the flat-sibling path; failures are returned, never thrown. */
   'worktrees:create': {
     req: {
@@ -405,6 +407,8 @@ export interface IpcEvents {
   'session:forkable': { id: string }
   /** One batch of disk changes in the watched worktree (FXPL-21/22). */
   'files:changed': FilesChanged
+  /** The file the panel watches was written or is gone (file-panel-watch door 1). */
+  'panel:changed': PanelChanged
   /** A worktree's git state moved and its changes were recounted; patch them into the tree (SCRF-01/03). */
   'worktree:status': { worktreePath: string; dirty: boolean; changes: number }
   /** An auto-pin pass after `tree:get` pinned tasks derived from worktree branches (APIN-06). */

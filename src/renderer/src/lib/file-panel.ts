@@ -2,6 +2,7 @@ import type { FileContent } from '../../../shared/files'
 import type { PanelTarget } from '../../../shared/panel'
 import type { LinkTarget } from './markdown-links'
 import { isMarkdownPath } from './markdown-view'
+import { ReadingMemory } from './reading-point'
 
 /**
  * The file panel beside an agent's terminal (file-panel), decided without the
@@ -10,8 +11,11 @@ import { isMarkdownPath } from './markdown-view'
  * components only draw what these functions return.
  */
 
-/** Neither the panel nor the terminal beside it gets narrower than this (AC 5). */
+/** The panel gets no narrower than this (AC 5). */
 export const PANEL_MIN_WIDTH = 320
+
+/** Nor does the terminal beside it: the session header needs this much on one line (AD-071). */
+export const TERMINAL_MIN_WIDTH = 420
 
 /** How long a reused tab's document flashes (AC 12), as Orca's `editor-reveal-flash`. */
 export const PANEL_FLASH_MS = 1200
@@ -37,6 +41,10 @@ export interface PanelTab {
   flash: number
   /** null until the first read answers. */
   content: FileContent | null
+  /** The file is gone: the name is struck and the last content stays (file-panel-watch AC 9). */
+  deleted: boolean
+  /** Where it was read, for when it comes back on screen (file-panel-watch AC 13). */
+  memory: ReadingMemory
 }
 
 export interface FolderPanel {
@@ -106,7 +114,9 @@ export function openInPanel(
     reveal,
     anchor,
     flash: 0,
-    content: null
+    content: null,
+    deleted: false,
+    memory: new ReadingMemory()
   }
   return {
     panel: { tabs: [...(panel?.tabs ?? []), tab], active: key, width: panel?.width ?? null },
@@ -142,12 +152,43 @@ export function closeOtherTabs(panel: FolderPanel, key: string): FolderPanel | n
 export function updateTab(
   panel: FolderPanel,
   key: string,
-  change: Partial<Pick<PanelTab, 'view' | 'content'>>
+  change: Partial<Pick<PanelTab, 'view'>>
 ): FolderPanel {
   return {
     ...panel,
     tabs: panel.tabs.map((tab) => (tab.key === key ? { ...tab, ...change } : tab))
   }
+}
+
+/**
+ * What a read, or the watch, found on disk for a tab (file-panel-watch AC 1, 6,
+ * 9, 10, 13). A missing file strikes the tab and keeps what it showed; anything
+ * else is the new content and lifts the strike. The same text gives the same
+ * panel back, so nothing is drawn again; so does a tab that closed meanwhile.
+ */
+export function applyContent(panel: FolderPanel, key: string, content: FileContent): FolderPanel {
+  const tab = panel.tabs.find((t) => t.key === key)
+  if (!tab) return panel
+  const next =
+    content.kind === 'missing'
+      ? { ...tab, deleted: true, content: tab.content ?? content }
+      : { ...tab, deleted: false, content }
+  if (tab.deleted === next.deleted && sameContent(tab.content, next.content)) return panel
+  return { ...panel, tabs: panel.tabs.map((t) => (t.key === key ? next : t)) }
+}
+
+function sameContent(a: FileContent | null, b: FileContent | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.kind !== b.kind) return false
+  if (a.kind === 'text') return b.kind === 'text' && a.text === b.text
+  if (a.kind === 'error') return b.kind === 'error' && a.message === b.message
+  if (a.kind === 'missing') return true
+  return 'size' in b && a.size === b.size
+}
+
+/** The tab the panel shows: the active one. */
+export function activeTabOf(panel: FolderPanel | undefined): PanelTab | undefined {
+  return panel?.tabs.find((tab) => tab.key === panel.active) ?? panel?.tabs[0]
 }
 
 /** The panel of the folder a session works in, or undefined when it has no tabs (AC 23). */
@@ -165,13 +206,15 @@ export function withPanel(panels: Panels, folder: string, panel: FolderPanel | n
 }
 
 /**
- * The panel's width in a detail area of `area` px (AC 5): half the area until
- * the user drags, then the drag clamped so both sides keep 320 px. An area too
- * narrow for both splits it in half.
+ * The panel's width in a detail area of `area` px (file-panel-watch AC 16,
+ * AD-071): half the area until the user drags, then the drag, both stopping
+ * where the terminal keeps 420 px and the panel 320 px. An area too narrow for
+ * both splits it in half.
  */
 export function panelWidthFor(width: number | null, area: number): number {
-  if (area < 2 * PANEL_MIN_WIDTH || width === null) return Math.round(area / 2)
-  return Math.round(Math.min(area - PANEL_MIN_WIDTH, Math.max(PANEL_MIN_WIDTH, width)))
+  if (area < PANEL_MIN_WIDTH + TERMINAL_MIN_WIDTH) return Math.round(area / 2)
+  const wanted = width ?? area / 2
+  return Math.round(Math.min(area - TERMINAL_MIN_WIDTH, Math.max(PANEL_MIN_WIDTH, wanted)))
 }
 
 /** The line Monaco should bring into view, or null when the file has no such line (AC 7). */

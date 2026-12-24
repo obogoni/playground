@@ -68,6 +68,12 @@ export interface RenderedDocument {
   html: string
   /** The source of each `mermaid` fence, by the placeholder's `data-diagram` index. */
   diagrams: string[]
+  /**
+   * What each top-level element of `html` says, in order: its HTML, with a
+   * diagram's source in place of its index, which moves when one is added above.
+   * Two versions of a document are compared by it (`reading-point`).
+   */
+  blocks: string[]
 }
 
 interface DocumentEnv {
@@ -147,7 +153,29 @@ export function renderDocument(source: string): RenderedDocument {
   const block = front
     ? `<details class="md-front-matter" open><summary>Front matter</summary><pre><code>${doc.utils.escapeHtml(front[1] ?? '')}</code></pre></details>\n`
     : ''
-  return { html: block + doc.render(body, env), diagrams: env.diagrams }
+  const parts = front ? [block] : []
+  for (const tokens of topLevelBlocks(doc.parse(body, env))) {
+    parts.push(doc.renderer.render(tokens, doc.options, env))
+  }
+  return {
+    html: parts.join(''),
+    diagrams: env.diagrams,
+    blocks: parts.map((part) =>
+      part.replace(/ data-diagram="(\d+)"/g, (_, i) => ` data-diagram="${env.diagrams[Number(i)]}"`)
+    )
+  }
+}
+
+/** The tokens of each top-level element: one that stands alone, or from its opening to its closing. */
+function topLevelBlocks(tokens: Token[]): Token[][] {
+  const blocks: Token[][] = []
+  let depth = 0
+  for (const token of tokens) {
+    if (depth === 0) blocks.push([])
+    blocks[blocks.length - 1].push(token)
+    depth += token.nesting
+  }
+  return blocks
 }
 
 /** The visible text of a heading's inline token: its text and code, no markup. */

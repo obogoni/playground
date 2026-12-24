@@ -177,6 +177,19 @@ describe('renderDocument (markdown-view S1–S3)', () => {
     expect(renderDocument('---\n\n---\n# T\n').html).toContain('<h1 data-anchor="t">T</h1>')
   })
 
+  it('W4 lists one block per top-level element of the page', () => {
+    const { html, blocks, diagrams } = renderDocument(
+      '---\na: 1\n---\n# T\n\ntext\nmore\n\n- a\n  - b\n\n  c\n- d\n\n| a |\n| - |\n| 1 |\n\n> q\n>\n> ```mermaid\n> pie\n> ```\n\n---\n\n    code\n\n```ts\nx\n```\n\n[r]: x.md\n\n1. [l][r]\n'
+    )
+    expect(blocks.map((b) => /^<([a-z0-9]+)/.exec(b)?.[1])).toEqual(
+      'details h1 p ul table blockquote hr pre pre ol'.split(' ')
+    )
+    expect(diagrams).toEqual(['pie\n'])
+    expect(blocks[5]).toContain('data-diagram="pie\n"')
+    // Nothing is lost or added between the blocks.
+    expect(blocks.join('').replace('data-diagram="pie\n"', 'data-diagram="0"')).toBe(html)
+  })
+
   it('C8 draws task items as read-only boxes', () => {
     const { html } = renderDocument('- [ ] open\n- [x] done\n- [X] also done\n- plain')
 

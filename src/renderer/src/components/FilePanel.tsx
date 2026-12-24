@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { JSX, PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../lib/api'
 import {
+  activeTabOf,
   fileNameOf,
   linkBaseOf,
   panelLinkAction,
@@ -57,11 +58,19 @@ export function FilePanel({
 }: FilePanelProps): JSX.Element {
   const rootRef = useRef<HTMLDivElement>(null)
   const [menu, setMenu] = useState<TabMenu | null>(null)
-  const active = panel.tabs.find((tab) => tab.key === panel.active) ?? panel.tabs[0]
+  const active = activeTabOf(panel)
 
   // Monaco's theme is global and only the Files direction set it; the panel's
   // code and Source views follow the app's theme as well.
   useEffect(() => followAppTheme(), [])
+
+  // file-panel-watch AC 8, 13: the active tab of the panel on screen is watched,
+  // and read again each time it is shown.
+  const { show } = panels
+  useEffect(() => {
+    show(folder)
+    return () => show(null)
+  }, [show, folder])
 
   // AC 13: the active tab is brought into view when the strip scrolls.
   const activeKey = active?.key
@@ -153,6 +162,16 @@ export function FilePanel({
     }
   }
 
+  // file-panel-watch AC 11: a file that is gone keeps its text, and says so.
+  const reload = (tab: PanelTab): void => {
+    panels
+      .reload(folder, tab.key)
+      .then((there) => {
+        if (!there) onToast(`${tab.path} no longer exists`)
+      })
+      .catch((err: unknown) => onToast(err instanceof Error ? err.message : String(err)))
+  }
+
   // AC 5: the left edge drags the width; AgentsView clamps it to the area.
   const startResize = (event: ReactPointerEvent<HTMLDivElement>): void => {
     event.preventDefault()
@@ -190,7 +209,7 @@ export function FilePanel({
           return (
             <div
               key={tab.key}
-              className={`file-panel-tab${selected ? ' active' : ''}`}
+              className={`file-panel-tab${selected ? ' active' : ''}${tab.deleted ? ' deleted' : ''}`}
               title={tab.path}
               onAuxClick={(event) => {
                 // AC 14: a middle-click closes, as in a browser.
@@ -216,7 +235,7 @@ export function FilePanel({
                 onClick={() => panels.focusTab(folder, tab.key)}
               >
                 <FileIcon name={name} kind="file" />
-                {name}
+                <span className="file-panel-tab-name">{name}</span>
               </button>
               <button
                 type="button"
@@ -280,7 +299,7 @@ export function FilePanel({
               className="file-panel-action"
               aria-label="Reload from Disk"
               title="Reload from Disk"
-              onClick={() => panels.reload(folder, active.key)}
+              onClick={() => reload(active)}
             >
               <Icon name="refresh" size={15} />
             </button>
@@ -413,24 +432,28 @@ function PanelBody({
   const content = tab.content
   if (!content) return <div className="file-tabs-note">Loading…</div>
   const viewer = viewerFor(tab.path, content)
+  const { anchor, memory } = tab
   switch (content.kind) {
     case 'text':
       return viewer === 'markdown' ? (
         <MarkdownView
           // A link to a heading of an open tab scrolls it there again.
-          key={tab.anchor?.seq ?? 0}
+          key={anchor?.seq ?? 0}
           path={name}
           text={content.text}
           worktreePath={base}
           showingSource={tab.view === 'source'}
           onOpenFile={() => {}}
           onToast={onToast}
-          initialAnchor={tab.anchor?.anchor ?? null}
+          // Once: a view that comes back returns to its reading point.
+          initialAnchor={anchor && memory.pending(anchor.seq) ? anchor.anchor : null}
+          onAnchorUsed={() => anchor && memory.spend(anchor.seq)}
           onFileLink={onFileLink}
           reveal={tab.reveal}
+          memory={memory}
         />
       ) : (
-        <CodeViewer path={name} text={content.text} reveal={tab.reveal} />
+        <CodeViewer path={name} text={content.text} reveal={tab.reveal} memory={memory} />
       )
     case 'binary':
       return <FilePlaceholder path={name} kind="binary" size={content.size} />

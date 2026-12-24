@@ -6,6 +6,12 @@ import { renderDocument } from '../lib/markdown'
 import type { PanelReveal } from '../lib/file-panel'
 import { classifyLink, linkAction, type LinkAction, type LinkTarget } from '../lib/markdown-links'
 import { languageForFence } from '../lib/markdown-view'
+import {
+  alignBlocks,
+  landingBlock,
+  type PreviewPoint,
+  type ReadingMemory
+} from '../lib/reading-point'
 import { monaco } from '../lib/monaco-setup'
 import { CodeViewer } from './CodeViewer'
 import { DiagramViewer } from './DiagramViewer'
@@ -33,6 +39,8 @@ interface MarkdownViewProps {
   onFileLink?: (target: Extract<LinkTarget, { kind: 'file' }>) => void
   /** The line the Source view brings into view (file-panel AC 7). */
   reveal?: PanelReveal | null
+  /** Where each view was read, kept by the panel's tab while it is off screen (file-panel-watch AC 13). */
+  memory?: ReadingMemory
 }
 
 /**
@@ -41,6 +49,10 @@ interface MarkdownViewProps {
  * from `renderDocument`, which is inert; this component only decorates it —
  * Monaco colours the fenced code, `pele` draws the mermaid fences — and turns
  * clicks into the actions `linkAction` decides.
+ *
+ * New text lands under the reader (file-panel-watch AC 4): only the blocks that
+ * changed are replaced, and the block at the top of the view stays there. What
+ * was decorated, folded or selected in the others is left as it is.
  */
 export function MarkdownView({
   path,
@@ -52,12 +64,13 @@ export function MarkdownView({
   initialAnchor = null,
   onAnchorUsed,
   onFileLink,
-  reveal = null
+  reveal = null,
+  memory
 }: MarkdownViewProps): JSX.Element {
   return (
     <div className="markdown-view">
       {showingSource ? (
-        <CodeViewer path={path} text={text} reveal={reveal} />
+        <CodeViewer path={path} text={text} reveal={reveal} memory={memory} />
       ) : (
         <RenderedDocument
           path={path}
@@ -68,6 +81,7 @@ export function MarkdownView({
           initialAnchor={initialAnchor}
           onAnchorUsed={onAnchorUsed}
           onFileLink={onFileLink}
+          memory={memory}
         />
       )}
     </div>
@@ -82,12 +96,20 @@ function RenderedDocument({
   onToast,
   initialAnchor,
   onAnchorUsed,
-  onFileLink
+  onFileLink,
+  memory
 }: Omit<MarkdownViewProps, 'showingSource' | 'reveal'>): JSX.Element {
   const rendered = useMemo(() => renderDocument(text), [text])
   const scrollerRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
-  const drawn = useRef<Map<number, string>>(new Map())
+  // What each fence on screen holds. By element, not by index: an index moves
+  // when a fence is added above, and the element stays.
+  const fences = useRef(new WeakMap<HTMLElement, { source: string; svg: string | null }>())
+  const coloured = useRef(new WeakMap<HTMLElement, number>())
+  // The blocks on screen, and the reading point a change aims for while its
+  // diagrams are still to be drawn.
+  const shown = useRef<readonly string[]>([])
+  const aim = useRef<{ point: PreviewPoint; reached: number } | null>(null)
   const [viewing, setViewing] = useState<{ svg: string; from: HTMLElement } | null>(null)
   const [themeTick, setThemeTick] = useState(0)
 
@@ -103,60 +125,37 @@ function RenderedDocument({
 
   // The document is written here rather than through `dangerouslySetInnerHTML`:
   // React would write it again on any re-render (a theme toggle, the viewer
-  // opening) and wipe the diagrams and colours drawn into it below.
-  useLayoutEffect(() => {
-    if (bodyRef.current) bodyRef.current.innerHTML = rendered.html
-  }, [rendered])
-
-  // Fenced code with a language Monaco knows is coloured by Monaco itself (AC 7).
+  // opening) and wipe the diagrams and colours drawn into it below. Mermaid
+  // fences are drawn once the document is on screen (AC 9, 11, 13).
   useLayoutEffect(() => {
     const body = bodyRef.current
-    if (!body) return
-    let current = true
-    const languages = monaco.languages.getLanguages()
-    body.querySelectorAll<HTMLElement>('pre.md-code[data-lang] > code').forEach((code) => {
-      const info = code.parentElement?.dataset.lang ?? ''
-      const language = languageForFence(info, languages)
-      if (!language) return
-      const source = code.dataset.source ?? code.textContent ?? ''
-      code.dataset.source = source
-      monaco.editor
-        // A fence's content ends with its last newline; Monaco would draw it as an empty line.
-        .colorize(source.replace(/\r?\n$/, ''), language, { tabSize: 4 })
-        .then((html) => {
-          if (current && code.isConnected) code.innerHTML = html
-        })
-        .catch(() => {
-          // Left as plain monospace: colouring is the only thing lost.
-        })
-    })
-    return () => {
-      current = false
-    }
-  }, [rendered, themeTick])
+    const scroller = scrollerRef.current
+    if (!body || !scroller) return
+    const first = body.childElementCount === 0
+    const point = first
+      ? (memory?.previewPoint() ?? null)
+      : pointOf(scroller, body, shown.current, aim.current)
+    const holders = replaceBlocks(body, rendered.html, shown.current, rendered.blocks)
+    shown.current = rendered.blocks
+    const aimed = point && aimFor(scroller, body, point, rendered.blocks)
+    aim.current = holders.length > 0 ? aimed : null
 
-  // Mermaid fences are drawn after the document is on screen; a newer render
-  // discards what an older one was still drawing (AC 9, 11, 13).
-  useLayoutEffect(() => {
-    const body = bodyRef.current
-    if (!body) return
-    let current = true
-    drawn.current = new Map()
-    const holders = rendered.diagrams.map((_, i) =>
-      body.querySelector<HTMLElement>(`.md-diagram[data-diagram="${i}"]`)
-    )
-    holders.forEach((holder) => {
-      if (!holder) return
+    const added = holders.map((holder) => {
+      const source = rendered.diagrams[Number(holder.dataset.diagram)]
+      fences.current.set(holder, { source, svg: null })
       holder.dataset.state = 'loading'
       holder.textContent = 'Drawing diagram…'
+      return source
     })
-    void diagramDrawer.draw(rendered.diagrams).then((results) => {
-      if (!current) return
+    void diagramDrawer.draw(added).then((results) => {
+      // A newer text may have taken a fence away while it was being drawn.
+      if (results.length === 0 || !body.isConnected) return
+      const before = pointOf(scroller, body, shown.current, aim.current)
       results.forEach((result, i) => {
         const holder = holders[i]
-        if (!holder || !holder.isConnected) return
+        if (!holder.isConnected) return
         if (result.ok) {
-          drawn.current.set(i, result.svg)
+          fences.current.set(holder, { source: added[i], svg: result.svg })
           holder.dataset.state = 'drawn'
           holder.innerHTML = result.svg
           holder.setAttribute('role', 'button')
@@ -169,19 +168,55 @@ function RenderedDocument({
           message.textContent = diagramErrorText(result.message)
           const source = document.createElement('pre')
           source.className = 'md-diagram-source'
-          source.textContent = rendered.diagrams[i]
+          source.textContent = added[i]
           holder.replaceChildren(message, source)
         }
       })
+      // The drawings are taller than the lines that stood for them.
+      aimFor(scroller, body, before, shown.current)
+      aim.current = null
     })
-    return () => {
-      current = false
-    }
-  }, [rendered])
+  }, [rendered, memory])
+
+  // Fenced code with a language Monaco knows is coloured by Monaco itself (AC 7):
+  // what is new, and everything again after a theme toggle.
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    if (!body) return
+    const languages = monaco.languages.getLanguages()
+    body.querySelectorAll<HTMLElement>('pre.md-code[data-lang] > code').forEach((code) => {
+      if (coloured.current.get(code) === themeTick) return
+      coloured.current.set(code, themeTick)
+      const info = code.parentElement?.dataset.lang ?? ''
+      const language = languageForFence(info, languages)
+      if (!language) return
+      const source = code.dataset.source ?? code.textContent ?? ''
+      code.dataset.source = source
+      monaco.editor
+        // A fence's content ends with its last newline; Monaco would draw it as an empty line.
+        .colorize(source.replace(/\r?\n$/, ''), language, { tabSize: 4 })
+        .then((html) => {
+          if (coloured.current.get(code) === themeTick && code.isConnected) code.innerHTML = html
+        })
+        .catch(() => {
+          // Left as plain monospace: colouring is the only thing lost.
+        })
+    })
+  }, [rendered, themeTick])
+
+  // Where the reader is, for when this view comes back (file-panel-watch AC 13).
+  // A hidden tab has no size and says nothing.
+  const remember = useCallback((): void => {
+    const body = bodyRef.current
+    const scroller = scrollerRef.current
+    if (!memory || !body || !scroller || scroller.clientHeight === 0) return
+    memory.savePreview(pointOf(scroller, body, shown.current, aim.current))
+  }, [memory])
 
   // A tab opened by a link to one of its headings starts there.
   useEffect(() => {
     if (!initialAnchor) return
+    aim.current = null
     scrollToAnchor(bodyRef.current, initialAnchor)
     onAnchorUsed?.()
     // Only on mount: the anchor belongs to the click that opened the tab.
@@ -223,7 +258,7 @@ function RenderedDocument({
 
   const openDiagram = (holder: HTMLElement): void => {
     if (holder.dataset.state !== 'drawn') return
-    const svg = drawn.current.get(Number(holder.dataset.diagram))
+    const svg = fences.current.get(holder)?.svg
     if (svg) setViewing({ svg, from: holder })
   }
 
@@ -275,7 +310,7 @@ function RenderedDocument({
   }, [])
 
   return (
-    <div ref={scrollerRef} className="markdown-view-scroller">
+    <div ref={scrollerRef} className="markdown-view-scroller" onScroll={remember}>
       <div
         ref={bodyRef}
         className="markdown-doc md-diagram-theme"
@@ -289,4 +324,99 @@ function RenderedDocument({
 
 function scrollToAnchor(body: HTMLElement | null, anchor: string): void {
   body?.querySelector(`[data-anchor="${CSS.escape(anchor)}"]`)?.scrollIntoView({ block: 'start' })
+}
+
+/**
+ * Writes `html` into the document, keeping the elements whose block is still
+ * there; the mermaid placeholders it added, still to be drawn.
+ */
+function replaceBlocks(
+  body: HTMLElement,
+  html: string,
+  previous: readonly string[],
+  next: readonly string[]
+): HTMLElement[] {
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const fresh = [...template.content.children]
+  const old = [...body.children]
+  const aligned =
+    // One element per block, or nothing can be told apart and everything is new.
+    old.length === previous.length && fresh.length === next.length
+      ? alignBlocks(previous, next)
+      : fresh.map(() => -1)
+  const kept = new Set(aligned)
+  old.forEach((element, i) => {
+    if (!kept.has(i)) element.remove()
+  })
+  const added: Element[] = []
+  let before: Element | null = body.firstElementChild
+  fresh.forEach((element, i) => {
+    if (aligned[i] !== -1) {
+      before = old[aligned[i]].nextElementSibling
+      return
+    }
+    body.insertBefore(element, before)
+    added.push(element)
+  })
+  return added.flatMap((element) => [
+    ...(element.matches('.md-diagram') ? [element as HTMLElement] : []),
+    ...element.querySelectorAll<HTMLElement>('.md-diagram')
+  ])
+}
+
+/** How far the top edge of `element` is below the top of the view. */
+function offsetIn(scroller: HTMLElement, element: Element): number {
+  return element.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+}
+
+/**
+ * The reading point now. While diagrams are still to be drawn and the view is
+ * where the change left it, that is the point the change aimed for: the document
+ * may be too short yet to reach it.
+ */
+function pointOf(
+  scroller: HTMLElement,
+  body: HTMLElement,
+  blocks: readonly string[],
+  aim: { point: PreviewPoint; reached: number } | null
+): PreviewPoint {
+  if (aim && aim.reached === scroller.scrollTop) return aim.point
+  const top = scroller.getBoundingClientRect().top
+  let low = 0
+  let high = body.children.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (body.children[middle].getBoundingClientRect().bottom > top) high = middle
+    else low = middle + 1
+  }
+  const element = body.children[low]
+  return {
+    blocks,
+    index: element ? low : null,
+    offset: element ? offsetIn(scroller, element) : 0,
+    scrollTop: scroller.scrollTop
+  }
+}
+
+/** Brings `point` back to the top of a document that now holds `blocks` (AC 4). */
+function aimFor(
+  scroller: HTMLElement,
+  body: HTMLElement,
+  point: PreviewPoint,
+  blocks: readonly string[]
+): { point: PreviewPoint; reached: number } {
+  const index =
+    point.index === null
+      ? null
+      : point.blocks === blocks
+        ? point.index
+        : landingBlock(point.blocks, blocks, point.index)
+  if (index === null) {
+    // Gone: the offset stays, and the browser caps it at the new end.
+    scroller.scrollTop = point.scrollTop
+    return { point: { ...point, blocks, index: null }, reached: scroller.scrollTop }
+  }
+  scroller.scrollTop += offsetIn(scroller, body.children[index]) - point.offset
+  return { point: { ...point, blocks, index }, reached: scroller.scrollTop }
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import type { JSX } from 'react'
 import { revealLine, type PanelReveal } from '../lib/file-panel'
 import { languageForPath, monaco } from '../lib/monaco-setup'
+import type { ReadingMemory } from '../lib/reading-point'
 import './CodeViewer.css'
 
 interface CodeViewerProps {
@@ -14,6 +15,8 @@ interface CodeViewerProps {
    * once per `seq` (file-panel AC 7). A line the file does not have is ignored.
    */
   reveal?: PanelReveal | null
+  /** Where the panel's tab was read, for when it comes back on screen (file-panel-watch AC 13). */
+  memory?: ReadingMemory
 }
 
 /**
@@ -30,7 +33,7 @@ interface CodeViewerProps {
  * restored around the edit — cheap, and it survives a content replacement of
  * any size.
  */
-export function CodeViewer({ path, text, reveal = null }: CodeViewerProps): JSX.Element {
+export function CodeViewer({ path, text, reveal = null, memory }: CodeViewerProps): JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
 
@@ -48,7 +51,14 @@ export function CodeViewer({ path, text, reveal = null }: CodeViewerProps): JSX.
       scrollBeyondLastLine: false
     })
     editorRef.current = editor
+    const point = memory?.codePoint()
+    if (point) editor.setScrollPosition(point)
+    const scrolled = editor.onDidScrollChange(({ scrollTop, scrollLeft }) => {
+      // A hidden tab has no size and says nothing.
+      if (editor.getLayoutInfo().height > 0) memory?.saveCode({ scrollTop, scrollLeft })
+    })
     return () => {
+      scrolled.dispose()
       editorRef.current = null
       // Disposing the editor does not dispose its model (FXPL-18: tabs come and
       // go while the app runs, so a leak here accumulates for the session).
@@ -82,6 +92,9 @@ export function CodeViewer({ path, text, reveal = null }: CodeViewerProps): JSX.
     const editor = editorRef.current
     const model = editor?.getModel()
     if (!editor || !model || !reveal) return
+    // Followed before this mount: the tab is back at its reading point.
+    if (memory && !memory.pending(reveal.seq)) return
+    memory?.spend(reveal.seq)
     const line = revealLine(reveal.line, model.getLineCount())
     if (line === null) return
     const col =

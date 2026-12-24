@@ -14,3 +14,13 @@ export type PanelTarget =
 export type PanelTargetRequest =
   | { cwd: string; pathText: string; line?: number | null; col?: number | null }
   | { fileUrl: string }
+
+/**
+ * What main says about the file the panel watches (file-panel-watch door 1):
+ * it was written, or it is gone. `path` is the one the panel asked for, so a
+ * late answer about another tab is told apart.
+ */
+export interface PanelChanged {
+  path: string
+  exists: boolean
+}

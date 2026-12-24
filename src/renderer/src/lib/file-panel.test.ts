@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { win32 } from 'node:path'
 import {
+  activeTabOf,
+  applyContent,
   closeOtherTabs,
   closeTabs,
   fileNameOf,
@@ -46,14 +48,76 @@ describe('panelActionFor: Ctrl+click and Shift+Ctrl+click (AC 1, 3, 4, 8)', () =
   })
 })
 
-describe('panelWidthFor (AC 5)', () => {
-  it('C5 starts at half the area and clamps a drag to 320 px on each side', () => {
+describe('panelWidthFor (file-panel-watch AC 16, AD-071)', () => {
+  it('C5 starts at half the area and stops a drag at 320 px for the panel and 420 px for the terminal', () => {
     expect(panelWidthFor(null, 1200)).toBe(600)
+    // The window's 1100 px minimum leaves 756: half would take the terminal under 420.
+    expect(panelWidthFor(null, 756)).toBe(336)
+    expect(panelWidthFor(1000, 1200)).toBe(780)
     expect(panelWidthFor(100, 1200)).toBe(320)
-    expect(panelWidthFor(1000, 1200)).toBe(880)
     expect(panelWidthFor(700, 1200)).toBe(700)
-    expect(panelWidthFor(null, 600)).toBe(300)
+    // The narrowest area that fits both, and one that fits neither.
+    expect(panelWidthFor(null, 740)).toBe(320)
     expect(panelWidthFor(500, 600)).toBe(300)
+  })
+})
+
+describe('applyContent: what the disk says about a tab (file-panel-watch)', () => {
+  const PLAN = 'C:\\r\\plan.md'
+  const key = tabKeyOf(PLAN)
+  const text = (value: string): { kind: 'text'; text: string; size: number } => ({
+    kind: 'text',
+    text: value,
+    size: value.length
+  })
+  const shown = applyContent(opened(PLAN, 'C:\\r\\b.md'), key, text('one'))
+  const tabOf = (panel: FolderPanel): FolderPanel['tabs'][number] => panel.tabs[0]
+
+  it('W1 puts the new text in the same tab and view, with no flash', () => {
+    const source = updateTab(shown, key, { view: 'source' })
+    const next = applyContent(source, key, text('two'))
+    expect(tabOf(next)).toMatchObject({ content: { text: 'two' }, view: 'source', flash: 0 })
+    expect(next.tabs[1]).toBe(source.tabs[1])
+    expect(next.active).toBe(source.active)
+  })
+
+  it('W1 gives the same panel back when nothing changed', () => {
+    expect(applyContent(shown, key, text('one'))).toBe(shown)
+    expect(applyContent(shown, tabKeyOf('C:\\r\\closed.md'), text('x'))).toBe(shown)
+  })
+
+  it('W6 shows a placeholder when the file stops being text, and the text when it is back', () => {
+    const big = applyContent(shown, key, { kind: 'too-large', size: 2_000_000 })
+    expect(tabOf(big)).toMatchObject({ content: { kind: 'too-large' }, deleted: false })
+    expect(tabOf(applyContent(big, key, text('one'))).content).toEqual(text('one'))
+  })
+
+  it('W9 strikes a missing file and keeps its last content', () => {
+    const gone = applyContent(shown, key, { kind: 'missing' })
+    expect(tabOf(gone)).toMatchObject({ deleted: true, content: { text: 'one' } })
+    expect(applyContent(gone, key, { kind: 'missing' })).toBe(gone)
+    // Never read before it went: the placeholder says so (file-panel AC 9).
+    const unread = applyContent(opened(PLAN), key, { kind: 'missing' })
+    expect(tabOf(unread)).toMatchObject({ deleted: true, content: { kind: 'missing' } })
+  })
+
+  it('W10 lifts the strike when the file is back, the same text included', () => {
+    const gone = applyContent(shown, key, { kind: 'missing' })
+    expect(tabOf(applyContent(gone, key, text('one')))).toMatchObject({ deleted: false })
+    expect(tabOf(applyContent(gone, key, text('new')))).toMatchObject({
+      deleted: false,
+      content: { text: 'new' }
+    })
+  })
+
+  it('W12 keeps the tab menu of a struck tab', () => {
+    const gone = applyContent(shown, key, { kind: 'missing' })
+    expect(tabMenuItems(gone, key, 'C:\\r')).toEqual(tabMenuItems(shown, key, 'C:\\r'))
+  })
+
+  it('W8 watches the active tab, and nothing when the panel closed', () => {
+    expect(activeTabOf(shown)?.path).toBe('C:\\r\\b.md')
+    expect(activeTabOf(undefined)).toBeUndefined()
   })
 })
 
