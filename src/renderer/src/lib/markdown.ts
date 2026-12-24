@@ -138,10 +138,14 @@ doc.core.ruler.push('md_task_lists', (state) => {
 /** The HTML and diagram sources for one markdown file of the worktree. Pure. */
 export function renderDocument(source: string): RenderedDocument {
   const env: DocumentEnv = { diagrams: [] }
-  const front = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(source)
-  const body = front ? source.slice(front[0].length) : source
+  // Windows tools write UTF-8 with a byte order mark; left in, it hides whatever
+  // line 1 starts with: a heading, a list or the front matter's `---`.
+  const text = source.replace(/^\uFEFF/, '')
+  // The empty alternative first: `---` right under `---` closes an empty block.
+  const front = /^---[ \t]*\r?\n(?:|([\s\S]*?)\r?\n)---[ \t]*(?:\r?\n|$)/.exec(text)
+  const body = front ? text.slice(front[0].length) : text
   const block = front
-    ? `<details class="md-front-matter" open><summary>Front matter</summary><pre><code>${doc.utils.escapeHtml(front[1])}</code></pre></details>\n`
+    ? `<details class="md-front-matter" open><summary>Front matter</summary><pre><code>${doc.utils.escapeHtml(front[1] ?? '')}</code></pre></details>\n`
     : ''
   return { html: block + doc.render(body, env), diagrams: env.diagrams }
 }

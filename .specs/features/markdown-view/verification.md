@@ -58,3 +58,16 @@
 | C30's test passes with a "Fit to screen" that does nothing | `pan-zoom.test.ts` `C30`: `wandered` is only compared to `fittedView`, then the test asserts `fittedView(content)` equals a constant; the button's `setView(fittedView(content))` is unproven and C30 has no walk | add a walk to C30 (zoom and drag, press Fit to screen, back at 100% centred), or extract a `fitTo(view)`-style reset the test drives from `wandered` | `73ed268` - C37: walk zooms to 156%, drags, presses Fit to screen and reads 100% with 16 px each side |
 | C10's test runs code production does not use for that decision | `FileTabs.tsx:87` calls `viewerFor` only inside `case 'text'`; `binary`, `too-large`, `missing` and `error` reach their placeholders through `FileBody`'s own switch, so `viewerFor`'s `placeholder`/`error` branches are dead and the test would stay green if `FileBody` sent every `.md` to `MarkdownView` | make `FileBody` branch on `viewerFor(tab.path, content)` for every kind, or drop the dead branches and prove C10 with a walk opening a binary and a too-large `.md` | `73ed268` - C38: `FileBody` decides every kind through `viewerFor`; walk opens a binary, a too-large and a missing `.md` |
 | AC 11's "then the fence's source as plain text" has no check | C13's claim and test stop at the message; `MarkdownView.tsx` writes the source into `pre.md-diagram-source`, which nothing proves (C32's walk is about the click) | add the source to C13's claim and a walk step (or a pure helper for the error block with a unit test) | `73ed268` - C39: walk reads the error message, then the fence's source as plain monospace text |
+
+## After this round
+
+The verdict above is the round's own and is kept as it was given; verify.md step 3 has no second
+Verifier. On 2026-12-24, on Linux, the author's side checked each finding against the code again:
+
+- **All six findings are closed.** C34, C35 and C36 hold in vitest and C39 in the real app; `FileBody`
+  still decides every kind through `viewerFor` (C38), and "Fit to screen" sets the fitted view (C37).
+- **C34 is now stronger.** With `loadDiagramRenderer` changed to return the diagram without cleaning
+  it, `scripts/smoke-markdown-diagrams.mjs` fails 4 of its 10 checks; the change was thrown away.
+- **C18 moved** from vitest to that script, because `jsdom` is out (AD-074).
+- **Two defects the round did not find** are fixed in `c2f4974`: a byte order mark hid the first
+  heading and the front matter (C40), and an empty front matter took in the document (C41).

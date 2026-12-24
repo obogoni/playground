@@ -159,6 +159,24 @@ describe('renderDocument (markdown-view S1–S3)', () => {
     expect(later).toContain('<hr>')
   })
 
+  it('C40 reads a document that starts with a byte order mark', () => {
+    expect(renderDocument('\uFEFF# Title\n').html).toBe('<h1 data-anchor="title">Title</h1>\n')
+    expect(renderDocument('\uFEFF---\na: 1\n---\n# T\n')).toEqual(
+      renderDocument('---\na: 1\n---\n# T\n')
+    )
+  })
+
+  it('C41 closes an empty front matter at the next line', () => {
+    const { html } = renderDocument('---\n---\n# Title\n\nbody\n\n---\n\nafter\n')
+
+    expect(html).toBe(
+      '<details class="md-front-matter" open><summary>Front matter</summary><pre><code></code></pre></details>\n' +
+        '<h1 data-anchor="title">Title</h1>\n<p>body</p>\n<hr>\n<p>after</p>\n'
+    )
+    // One blank line between the fences is content, not a closing fence.
+    expect(renderDocument('---\n\n---\n# T\n').html).toContain('<h1 data-anchor="t">T</h1>')
+  })
+
   it('C8 draws task items as read-only boxes', () => {
     const { html } = renderDocument('- [ ] open\n- [x] done\n- [X] also done\n- plain')
 
