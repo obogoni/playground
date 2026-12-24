@@ -1,6 +1,6 @@
 # markdown-view proofs
 
-**HEAD**: 37bec9f
+**HEAD**: 6fc3509
 **Tree**: clean
 **Shell**: /bin/sh
 **Result**: 62 pass, 0 fail
@@ -77,24 +77,24 @@ The unit and app rows were run on this HEAD, on Linux. The walk rows and C3's pi
 `Run unit`
 
 ```
- ✓ src/renderer/src/lib/markdown-links.test.ts > headingSlug (AC 16) > C19 slugs headings as GitHub does, accents stripped 4ms
- ✓ src/renderer/src/lib/markdown-links.test.ts > headingSlug (AC 16) > normalizes an anchor to the form headings carry 1ms
- ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C19 classifies a same-file anchor 1ms
- ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C20 opens a file inside the worktree in a Files tab 1ms
- ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > reads a leading slash from the worktree root and decodes the path 0ms
- ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C21 sends a file outside the worktree to the OS 0ms
- ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C22 toasts a missing target and opens nothing 0ms
- ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C23 sends an https link to the browser 0ms
- ✓ src/renderer/src/lib/markdown-links.test.ts > classifyLink and linkAction (AC 16–21) > C24 does nothing for any other scheme 1ms
+ ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C33 reports every fence when the renderer fails to load 1ms
+ ✓ src/renderer/src/lib/diagram.test.ts > svgNaturalSize > reads the size from width and height, else the viewBox 1ms
+ ✓ src/renderer/src/lib/diagram.test.ts > the sanitizer on the drawing path (Landing 2) > C34 every drawn diagram passes through the sanitizer 1ms
+ ✓ src/renderer/src/lib/pan-zoom.test.ts > the diagram viewer (AC 23–27) > C26 fits the diagram inside the window margin 3ms
+ ✓ src/renderer/src/lib/pan-zoom.test.ts > the diagram viewer (AC 23–27) > C27 zooms around the pointer within 25% and 800% 2ms
+ ✓ src/renderer/src/lib/pan-zoom.test.ts > the diagram viewer (AC 23–27) > C28 pans by the drag distance 0ms
+ ✓ src/renderer/src/lib/pan-zoom.test.ts > the diagram viewer (AC 23–27) > C29 steps by 1.25 and stops at the bounds 1ms
+ ✓ src/renderer/src/lib/pan-zoom.test.ts > the diagram viewer (AC 23–27) > C30 fit returns to the fitted view 0ms
+ ✓ src/renderer/src/lib/pan-zoom.test.ts > zooming out around the pointer (AC 24) > C36 zooming out keeps the point under the pointer 1ms
  ✓ src/renderer/src/lib/markdown-view.test.ts > viewerFor (AC 1, AC 8) > C2 picks the markdown viewer for .md and .markdown only 2ms
  ✓ src/renderer/src/lib/markdown-view.test.ts > viewerFor (AC 1, AC 8) > C10 keeps the placeholders for a .md that is not text 1ms
- ✓ src/renderer/src/lib/markdown-view.test.ts > languageForFence (AC 7) > C9 resolves a fence language against Monaco's languages 1ms
+ ✓ src/renderer/src/lib/markdown-view.test.ts > languageForFence (AC 7) > C9 resolves a fence language against Monaco's languages 0ms
  ✓ src/renderer/src/lib/markdown-view.test.ts > source tabs (AC 2) > C4 keeps a view choice per open tab and forgets it on close 0ms
 
  Test Files  5 passed (5)
       Tests  49 passed (49)
-   Start at  02:42:23
-   Duration  770ms (transform 355ms, setup 0ms, import 677ms, tests 199ms, environment 1ms)
+   Start at  02:48:35
+   Duration  1.03s (transform 422ms, setup 0ms, import 938ms, tests 268ms, environment 1ms)
 ```
 
 `Run app`
