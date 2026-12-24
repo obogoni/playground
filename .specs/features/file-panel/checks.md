@@ -29,8 +29,8 @@ Proof: run unit | ✓ C3 sends text to the panel and everything else to the syst
 Proof: run unit | ✓ C4 answers missing for a path that does not exist and for a stat failure
 Proof: walk - Ctrl+click a printed path, delete the file, Ctrl+click it again: the toast reads `<path> no longer exists` and the strip is unchanged
 
-**C5** - The panel's first width is half the detail area; a drag is clamped so the panel and the terminal keep at least 320 px each: area 1200 → 600; drag to 100 → 320; drag to 1000 → 880; area 600 (too small for both) → 300 (AC 5)
-Proof: run unit | ✓ C5 starts at half the area and clamps a drag to 320 px on each side
+**C5** - The panel's first width is half the detail area; at most the area minus 420 px, and a drag stops at 320 px for the panel and 420 px for the terminal: area 1200 → 600; area 756 → 336; drag to 100 → 320; drag to 1000 → 780 (AC 5 as AD-071 changed it, `file-panel-watch` AC 16)
+Proof: run unit | ✓ C5 starts at half the area and stops a drag at 320 px for the panel and 420 px for the terminal
 Proof: walk - open a file, read the panel's width against the detail area, drag the left edge both ways to the stops
 Proof: run app | PASS  C5 the panel opens at half the detail area
 
@@ -99,7 +99,7 @@ Proof: walk - narrow the panel until the path does not fit: the folder ends in `
 **C19** - A click on the path copies the real path and shows `File path copied` (AC 19)
 Proof: walk - click the path, read the toast, paste the clipboard
 
-**C20** - `Reload from Disk` (↻, `aria-label` `Reload from Disk`) reads the file again and shows its new content in the same tab and view (AC 20)
+**C20** - `Reload from Disk` (↻, `aria-label` `Reload from Disk`) reads the file again and shows its new content in the same tab and view; a file that is gone keeps its last content and shows a toast (AC 20 as `file-panel-watch` AC 11 changed it)
 Proof: walk - change the open file on disk, press Reload from Disk: the new text shows, the tab and its view stay
 
 **C21** - A `.md` or `.markdown` tab shows the `Source` (`<>`) / `Preview` (eye) toggle with the current one pressed, opens in `Preview` unless it was opened with a line, and keeps its choice while open; other files show no toggle (AC 21)
@@ -147,7 +147,7 @@ Proof: run app | PASS  C28 coming back to Agents leaves the focus in the termina
 | text rule, AC 2 (15) | C2, table-driven over all 15: 1,048,576 · 1,048,577 · `diagram.SVG` · `notes` · NUL 7,999 · NUL 8,000 · the 9 extensions `.png .jpg .jpeg .gif .webp .bmp .ico .svg .pdf` | - |
 | line suffix, AC 7 (6 examples) | `:42` C7 · `:42:7` C7 · `file:` `:42:7` C7 · `#L42C7` C7 · `0` C7 · `99999` C7 | - |
 | gesture chords (4) | Ctrl → panel C8, C3 · Shift+Ctrl over link → system C8 · Shift+Ctrl over nothing → agent C8 · other chords → agent C8 (existing `passes when …` rows) | - |
-| width rule, AC 5 (4 examples) | area 1200 → 600 C5 · drag 100 → 320 C5 · drag 1000 → 880 C5 · area 600 → 300 C5 | - |
+| width rule, AC 5 (4 examples) | area 1200 → 600 C5 · area 756 → 336 C5 · drag 100 → 320 C5 · drag 1000 → 780 C5 | - |
 | tab menu, AC 15 (6 items) | `Close` C15 · `Close Others` C15 · `Close All` C15 · `Copy Path` C15 · `Copy Relative Path` C15 · `Reveal in File Explorer` C15 | - |
 | ways the last tab closes, AC 17 (4) | × C17 · `Close` C17 · `Close All` C17 · `Close Others` C17 | - |
 | next active tab, AC 16 (3) | right neighbour C16 · left when last C16 · inactive closed keeps active C16 | - |
@@ -174,4 +174,5 @@ Proof: run app | PASS  C28 coming back to Agents leaves the focus in the termina
 - **Dispatched:** Verifier (round 1 at f69bb0c, returned) · screens sub-agent (round 1 at f69bb0c, round 2 at aacd3c7, returned)
 - **Boundary:** -
 - **Abandoned:** -
+- **Changed since the walk:** `file-panel-watch` moved the terminal's minimum to 420 px (C5: the walk's "stops at 600 (terminal 320)" is now 500 of 920) and replaced the missing placeholder of a reload with the kept text and a toast (C20)
 - **Walked:** Windows 11 VM, packaged build of this branch, sessions started from Agents > New session (Ad-hoc shell in a work folder). C4 delete then Ctrl+click: toast `C:\\Users\\dev\\fp\\walk\\repo\\temp.md no longer exists`, no tab. C5 first open 460 of 920; drag left stops at 600 (terminal 320), drag right stops at 320. C6 Ctrl+End scrolls the document; clicking the terminal and typing reaches the shell. C7 `src\\a.ts:42:7` centred on line 42; `docs\\other.md:3` opens in Source on line 3. C10 Files direction: `spec.md` rendered, `paths.txt` in Monaco, no panel. C12 absolute and `c:/.../SRC/A.TS` reuse the tab and flash; `LONGFO~1\\x.md` and the long name are one tab. C13 29 tabs, strip 3025 wide in 459. C14 tooltip is the real path; middle-click and × close. C15 menu in order, Close Others disabled with one tab, Copy Path the real path, Copy Relative Path `docs\\review-6.md` and absent outside the folder, Reveal opens Explorer with the file selected. C17 Close All and Close on the last tab: the panel goes and the terminal takes 920. C18 at 320 the folder ends in `…`, the name whole. C19 click the path: toast `File path copied`, clipboard is the real path. C20 Reload shows binary, too-large, new text, then the missing placeholder in one tab. C21 Source kept across a tab switch, no toggle on a `.ts`. C22 anchor scrolls (spec.md lengthened to scroll), sibling, `../`, `src/foo.ts`, outside, https (Edge), folder (Explorer), missing (toast `Link target not found: gone.md`). C23 session B (other folder) has its own panel, A2 shows A1's tabs. C24 stopped session keeps its panel. C25 quit and restart: no panel in either folder. C26 code tab background rgb(30, 30, 30) in the dark app after the fix. C27 20th tab visible after the fix; the last tab's menu ends at 1127 of 1264. C28 open moves the focus into the document, a re-open of an open `.md` too, a `.ts` into Monaco; selecting session A2 and back, and Files then Agents, leave it in the terminal (typed text reaches the shell); Reload from Disk leaves it on the button.

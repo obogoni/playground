@@ -3,6 +3,8 @@
 > Build this with **tlc-implement**. Every criterion becomes a check with a proof; nothing under
 > the open questions is settled while building.
 
+**Approved**: 2026-12-23 - user: "Aprovo o plano"
+
 ## Problem
 
 A tab in the file panel beside the agent shows the file as it was when it was opened. Agents rewrite the plans, specs and reviews Mauro is reading while he reads them, so the tab goes stale without saying so: he has to remember to press `Reload from Disk`, and when he forgets he reads and answers an old version. A file the agent deletes or renames still shows as if it were there, until a reload replaces the page with a placeholder and the text he was reading disappears. With the panel open on a 1280 px screen the session header also wraps: the title shrinks to one letter, `Open worktree` breaks onto two lines and the terminal moves 11 px down (walked in the Windows VM, `file-panel` checks `**Walked:**`). The design gives no other evidence.
