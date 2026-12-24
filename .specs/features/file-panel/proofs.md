@@ -1,6 +1,6 @@
 # file-panel proofs
 
-**HEAD**: aacd3c7
+**HEAD**: 9933553
 **Tree**: clean
 **Shell**: /bin/sh
 **Result**: 53 pass, 1 fail
@@ -80,6 +80,6 @@
 
  Test Files  5 passed (5)
       Tests  60 passed (60)
-   Start at  21:47:24
-   Duration  237ms (transform 276ms, setup 0ms, import 371ms, tests 34ms, environment 0ms)
+   Start at  21:49:16
+   Duration  241ms (transform 286ms, setup 0ms, import 372ms, tests 33ms, environment 0ms)
 ```

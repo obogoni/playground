@@ -1,15 +1,15 @@
 # markdown-view proofs
 
-**HEAD**: 28f60fb
+**HEAD**: 2342fac
 **Tree**: clean
 **Shell**: /bin/sh
-**Result**: 50 pass, 1 fail
+**Result**: 51 pass, 0 fail
 
 | Check | Proof | Result |
 | --- | --- | --- |
 | C1 | `run unit / ✓ C1 draws headings with an anchor, a table and inline code` | pass |
 | C2 | `run unit / ✓ C2 picks the markdown viewer for .md and .markdown only` | pass |
-| C3 | `browser - open a .md with headings, a table, inline code, a task list and a mermaid fence in a Files tab, save` | **diverges** (screens.md) |
+| C3 | `browser - open a .md with headings, a table, inline code, a task list and a mermaid fence in a Files tab, save` | pass |
 | C4 | `run unit / ✓ C4 keeps a view choice per open tab and forgets it on close` | pass |
 | C4 | `walk - press Show source on a .md tab, switch to another .md tab and back, close and reopen` | pass (Walked) |
 | C5 | `run unit / ✓ C5 emits nothing editable` | pass |
@@ -65,8 +65,8 @@
 
 ```
  ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C11 draws a flowchart and a sequence diagram 40ms
- ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C12 keeps the diagram colours as theme variables 6ms
- ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C13 reports a broken fence and draws the others 4ms
+ ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C12 keeps the diagram colours as theme variables 3ms
+ ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C13 reports a broken fence and draws the others 7ms
  ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C15 loads the diagram renderer only for a mermaid fence 1ms
  ✓ src/renderer/src/lib/diagram.test.ts > diagram drawing (AC 9–13) > C33 reports every fence when the renderer fails to load 0ms
  ✓ src/renderer/src/lib/diagram.test.ts > diagram sanitizing (Landing 2) > C18 strips scripts, foreign content, links and handlers from a diagram 2ms
@@ -75,8 +75,8 @@
 
  Test Files  5 passed (5)
       Tests  48 passed (48)
-   Start at  18:57:46
-   Duration  888ms (transform 211ms, setup 0ms, import 369ms, tests 82ms, environment 612ms)
+   Start at  19:03:51
+   Duration  872ms (transform 193ms, setup 0ms, import 339ms, tests 82ms, environment 609ms)
 
 Not implemented: HTMLCanvasElement's getContext() method: without installing the @napi-rs/canvas npm package
 ```
