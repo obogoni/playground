@@ -28,8 +28,9 @@ jobs:
             echo "::notice title=$1::$(sed 's/%/%25/g;s/\r//g' "$part" | sed ':a;N;$!ba;s/\n/%0A/g')"; done; }
           out="$RUNNER_TEMP/smoke"; mkdir -p "$out"; failed=0
           sysctl kernel.apparmor_restrict_unprivileged_userns > "$out/dev" 2>&1 || true
-          timeout 25 xvfb-run -a npm run dev >> "$out/dev" 2>&1 || true
+          timeout 30 xvfb-run -a npm run dev -- --noSandbox >> "$out/dev" 2>&1 || true
           tail -c 2500 "$out/dev" > "$out/dev.txt"; say "npm run dev" "$out/dev.txt"
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox; sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
           for s in file-panel markdown-diagrams herdr-sessions; do
             timeout 420 xvfb-run -a node scripts/smoke-$s.mjs $([ $s = herdr-sessions ] && echo crash quit fallback port) > "$out/$s.log" 2>&1 || failed=1
             say "smoke $s" "$out/$s.log"
