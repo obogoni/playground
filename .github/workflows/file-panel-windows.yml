@@ -1,0 +1,43 @@
+name: File panel on Windows
+
+# Temporary: runs the markdown and file panel smokes on a Windows machine while the
+# feature is validated there. Removed before the pull request.
+on:
+  push:
+    branches: [feature/file-panel]
+    paths-ignore: ['.specs/**', '**.md']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: file-panel-windows
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx electron-vite build
+      - name: Smoke
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/smoke"; mkdir -p "$out"; failed=0
+          for s in markdown-diagrams file-panel; do
+            timeout 240 node scripts/smoke-$s.mjs 2>&1 | tee "$out/$s.log" || true
+            grep -q ', 0 fail' "$out/$s.log" || failed=1
+            # The API gives annotations without the log archive, up to 4 KB each.
+            split -C 3000 "$out/$s.log" "$out/$s.part."
+            for part in "$out/$s.part."*; do
+              body="$(sed 's/%/%25/g;s/\r//g' "$part" | sed ':a;N;$!ba;s/\n/%0A/g')"
+              echo "::notice title=smoke $s::$body"
+            done
+          done
+          exit $failed
