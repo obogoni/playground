@@ -6,6 +6,8 @@ import { UpdateService, type AutoUpdaterPort, type Scheduler } from './update-se
 interface UpdaterState {
   writes: string[]
   errorListeners: Array<(e: unknown) => void>
+  downloadedListeners: Array<() => void>
+  installs: boolean[][]
   checkCount: number
 }
 
@@ -16,6 +18,8 @@ function recordingUpdater(checkImpl?: () => Promise<unknown>): {
   const state: UpdaterState = {
     writes: [],
     errorListeners: [],
+    downloadedListeners: [],
+    installs: [],
     checkCount: 0
   }
   const target = {
@@ -26,9 +30,11 @@ function recordingUpdater(checkImpl?: () => Promise<unknown>): {
       state.checkCount++
       return checkImpl ? checkImpl() : Promise.resolve(undefined)
     },
-    on: (_event: 'error', listener: (e: unknown) => void) => {
-      state.errorListeners.push(listener)
-    }
+    on: (event: string, listener: (e?: unknown) => void) => {
+      if (event === 'error') state.errorListeners.push(listener)
+      if (event === 'update-downloaded') state.downloadedListeners.push(listener)
+    },
+    quitAndInstall: (...flags: boolean[]) => state.installs.push(flags)
   }
   const updater = new Proxy(target, {
     set(obj, prop, value) {
@@ -57,6 +63,23 @@ function recordingScheduler(): {
 }
 
 describe('UpdateService', () => {
+  it('tells when an update is downloaded, and installs it silently, starting again (HCS-21, HCS-22)', () => {
+    const { updater, state } = recordingUpdater()
+    let downloaded = 0
+    const service = new UpdateService({
+      updater,
+      isPackaged: true,
+      scheduler: recordingScheduler().scheduler,
+      onDownloaded: () => downloaded++
+    })
+    service.start()
+    expect(downloaded).toBe(0)
+    state.downloadedListeners.forEach((tell) => tell())
+    expect(downloaded).toBe(1)
+    service.installAndRestart()
+    expect(state.installs).toEqual([[true, true]])
+  })
+
   it('does nothing when not packaged and forceDev is off (RLCD-06)', () => {
     const { updater, state } = recordingUpdater()
     const { scheduler, tasks } = recordingScheduler()

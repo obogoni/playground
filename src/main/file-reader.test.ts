@@ -4,8 +4,11 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { isBinary, MAX_VIEW_BYTES, readForView, resolveInside } from './file-reader'
 
+/** What these need exists only on Windows: its shells, junctions, file locks or paths. */
+const WINDOWS = process.platform === 'win32'
+
 describe('resolveInside', () => {
-  it('rejects an absolute path, even one pointing inside the root', () => {
+  it.skipIf(!WINDOWS)('rejects an absolute path, even one pointing inside the root', () => {
     expect(resolveInside('C:\\work\\repo', join('C:\\work\\repo', 'src', 'a.ts'))).toBeNull()
   })
 
@@ -13,7 +16,7 @@ describe('resolveInside', () => {
     expect(resolveInside('C:\\work\\repo', '../other/secret.txt')).toBeNull()
   })
 
-  it('accepts a path through a folder inside the root', () => {
+  it.skipIf(!WINDOWS)('accepts a path through a folder inside the root', () => {
     expect(resolveInside('C:\\work\\repo', 'src/lib/a.ts')).toBe(
       join('C:\\work\\repo', 'src', 'lib', 'a.ts')
     )

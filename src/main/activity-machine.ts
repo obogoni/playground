@@ -8,9 +8,9 @@
  * 1. **Never invent a state.** A session holds no activity until an event sets
  *    one, and an event this module does not consume returns the state it was
  *    given, by reference, so the caller can skip an emit (ACTV-06, ACTV-13).
- * 2. **Never derive a false "your turn".** Where the hooks are silent — a user
- *    interrupt fires nothing (documented) — the last state stands rather than
- *    being guessed forward.
+ * 2. **Never derive a false "your turn".** Where the hooks are silent, the last
+ *    state stands rather than being guessed forward. A user interrupt fires
+ *    nothing (documented); the transcript tells it ({@link applyInterrupt}).
  */
 
 import type { ActivityState, SessionActivity } from '../shared/config'
@@ -302,7 +302,7 @@ function withResultDelivered(state: MachineState, prompt: string | undefined): M
  * `idle_prompt` fires 60 s after the main agent stops even while background
  * work runs (measured), so it means "your turn" only when the last `Stop`
  * listed nothing — or, without a list, when no subagent is live (ASUB-05,
- * ASUB-16). It stays the only signal after an interrupt, which fires nothing.
+ * ASUB-16). It does not come after an interrupt: see {@link applyInterrupt}.
  */
 function applyIdlePrompt(state: MachineState | null): MachineState | null {
   // A result still owed at this point was lost; waiting is the recovery.
@@ -338,10 +338,30 @@ export function applyKeystroke(state: MachineState | null): MachineState | null 
   return blocked ? withoutAskers(to(state, 'working')) : state
 }
 
+/**
+ * The transcript shows the turn was interrupted (Esc), which no hook tells
+ * (ACTV-28). The agents the turn was waiting on end with it, but background
+ * work goes on and wakes the main agent again, so with some listed the session
+ * is still busy (ASUB-03). A turn that had already ended was not interrupted.
+ */
+export function applyInterrupt(state: MachineState | null): MachineState | null {
+  if (state?.view.state !== 'working' || state.mainStopped) return state
+  if ((state.background ?? []).length > 0) return { ...to(state, 'working'), mainStopped: true }
+  return { ...withSubagents(to(state, 'waiting'), []), owed: [], mainStopped: true }
+}
+
 /** Whether two views would render identically — the ACTV-06 emit gate. */
 export function sameView(a: SessionActivity | null, b: SessionActivity | null): boolean {
   if (a === null || b === null) return a === b
   return (
     a.state === b.state && a.tool === b.tool && a.subagents === b.subagents && a.error === b.error
   )
+}
+
+/**
+ * The state of a session taken back after the app restarted, read from its
+ * transcript (HCS-10). What was pending is unknown, so nothing else is held.
+ */
+export function recoveredState(turn: 'waiting' | 'working'): MachineState {
+  return { ...to(null, turn), mainStopped: turn === 'waiting' }
 }

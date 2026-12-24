@@ -1077,12 +1077,13 @@ function keptByGit(entry: ChangedPath, detail: string): DiscardResult['files'][n
 }
 
 /**
- * A worktree-relative path as the launchers need it: absolute, with Windows
- * separators. `explorer.exe /select,` parses its own command line and wants
+ * A worktree-relative path as the launchers need it: absolute, with the
+ * worktree's own separators. `explorer.exe /select,` parses its own command line and wants
  * backslashes, and every tool the launcher row offers is Windows-only.
  */
 export function absoluteIn(worktreePath: string, relPath: string): string {
   const root = worktreePath.replace(/[\\/]+$/, '')
+  if (root.startsWith('/')) return relPath === '' ? root : `${root}/${relPath}`
   const rest = relPath.replace(/\//g, '\\')
   return rest === '' ? root : `${root}\\${rest}`
 }

@@ -1,5 +1,6 @@
 node_modules
 dist
+resources/hc
 out
 .DS_Store
 .eslintcache

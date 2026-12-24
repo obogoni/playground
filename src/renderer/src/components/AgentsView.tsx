@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { JSX, KeyboardEvent } from 'react'
 import type { AgentDef } from '../../../shared/agents'
 import { undoByteFor } from '../lib/terminal-keys'
@@ -9,11 +9,15 @@ import type { PeriodTaskChoice, TimeSnapshot } from '../../../shared/time'
 import type { WorkspaceNode } from '../../../shared/tree'
 import { workCwdOf } from '../../../shared/worktree-match'
 import { agentTileStyle } from '../lib/agent-color'
+import { panelWidthFor } from '../lib/file-panel'
+import type { UseFilePanels } from '../lib/use-file-panels'
 import { openWorktreeTarget } from '../lib/isolation-level'
 import { deriveAttribution, linkedPinFor } from '../lib/session-attribution'
 import { detailPillClass, detailPillText, detailPillTitle } from '../lib/session-activity'
+import { headerIsCompact } from '../lib/session-header'
 import { badgeTypeOf, stateClass, typeClass } from '../lib/task-pills'
-import { Icon } from './Icon'
+import { FilePanel } from './FilePanel'
+import { Icon, type IconName } from './Icon'
 import { PerfProfiler } from './PerfProfiler'
 import type { PickablePreset } from './PresetMenu'
 import { SessionRail } from './SessionRail'
@@ -47,6 +51,8 @@ interface AgentsViewProps {
   onToast: (message: string) => void
   /** Links a session to a task, or back to its branch with null (HTSK-12, HTSK-13). */
   onSetTask: (id: string, task: SessionTask | null) => void
+  /** The file panels, by work folder; held by App so they survive a direction switch. */
+  filePanels: UseFilePanels
 }
 
 /**
@@ -76,9 +82,25 @@ export function AgentsView({
   onPauseTime,
   onResumeTime,
   onToast,
-  onSetTask
+  onSetTask,
+  filePanels
 }: AgentsViewProps): JSX.Element {
   const active = sessions.find((s) => s.id === selectedId) ?? sessions[0] ?? null
+  // file-panel AC 23: the panel shown is the one of the folder the session works in.
+  const folder = active ? workCwdOf(active) : null
+  const panel = folder ? filePanels.panelFor(folder) : undefined
+
+  // AC 5: the panel's width is a share of the area beside the rail.
+  const splitRef = useRef<HTMLDivElement>(null)
+  const [area, setArea] = useState(0)
+  const hasDetail = active !== null
+  useEffect(() => {
+    const element = splitRef.current
+    if (!element) return
+    const observer = new ResizeObserver(([entry]) => setArea(entry.contentRect.width))
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [hasDetail])
 
   return (
     <div className="agents-view">
@@ -99,26 +121,39 @@ export function AgentsView({
         onSetTask={onSetTask}
       />
       {active ? (
-        <PerfProfiler name="SessionDetail" id={active.id}>
-          <SessionDetail
-            session={active}
-            tree={tree}
-            agents={agents}
-            tasks={tasks}
-            time={time}
-            onStop={onStop}
-            onRespawn={onRespawn}
-            onRemove={onRemove}
-            onRename={onRename}
-            onDuplicate={onDuplicate}
-            onFork={onFork}
-            onOpenWorktree={onOpenWorktree}
-            onPauseTime={onPauseTime}
-            onResumeTime={onResumeTime}
-            onToast={onToast}
-            onSetTask={onSetTask}
-          />
-        </PerfProfiler>
+        <div className="agents-split" ref={splitRef}>
+          <PerfProfiler name="SessionDetail" id={active.id}>
+            <SessionDetail
+              session={active}
+              tree={tree}
+              agents={agents}
+              tasks={tasks}
+              time={time}
+              onStop={onStop}
+              onRespawn={onRespawn}
+              onRemove={onRemove}
+              onRename={onRename}
+              onDuplicate={onDuplicate}
+              onFork={onFork}
+              onOpenWorktree={onOpenWorktree}
+              onPauseTime={onPauseTime}
+              onResumeTime={onResumeTime}
+              onToast={onToast}
+              onSetTask={onSetTask}
+              onOpenFile={(target) => folder && filePanels.open(folder, target)}
+            />
+          </PerfProfiler>
+          {folder && panel && area > 0 && (
+            <FilePanel
+              folder={folder}
+              panel={panel}
+              panels={filePanels}
+              width={panelWidthFor(panel.width, area)}
+              onResize={(width) => filePanels.setWidth(folder, panelWidthFor(width, area))}
+              onToast={onToast}
+            />
+          )}
+        </div>
       ) : (
         <div className="agents-detail-empty">
           <Icon name="terminal" size={26} />
@@ -150,6 +185,8 @@ interface SessionDetailProps {
   onResumeTime: (id: string) => void
   onToast: (message: string) => void
   onSetTask: (id: string, task: SessionTask | null) => void
+  /** A Ctrl+click on a text file in the terminal (file-panel AC 1). */
+  onOpenFile: (target: { path: string; line: number | null; col: number | null }) => void
 }
 
 function SessionDetail({
@@ -168,7 +205,8 @@ function SessionDetail({
   onPauseTime,
   onResumeTime,
   onToast,
-  onSetTask
+  onSetTask,
+  onOpenFile
 }: SessionDetailProps): JSX.Element {
   // Attributed to the worktree it follows; the cwd label, the terminal and
   // "Respawn in" below keep the launch folder (SFWT-11, SFWT-16).
@@ -209,9 +247,11 @@ function SessionDetail({
     else if (event.key === 'Escape') setEditing(false)
   }
 
+  const { barRef, compact } = useCompactHeader()
+
   return (
     <div className="agents-detail">
-      <header className="agents-detail-bar">
+      <header className={`agents-detail-bar${compact ? ' compact' : ''}`} ref={barRef}>
         <div className="agents-detail-tile" style={agentTileStyle(agents, session.agent)}>
           {session.agent.charAt(0)}
         </div>
@@ -271,57 +311,56 @@ function SessionDetail({
         />
         <div className="agents-detail-actions">
           {worktreeTarget !== null && (
-            <button
-              type="button"
-              className="agents-detail-btn"
-              title="Open this session's worktree in the Tree view (launch Explorer / Terminal / VS / VS Code)"
+            <HeaderButton
+              icon="external-link"
+              label="Open worktree"
+              hint="Open this session's worktree in the Tree view (launch Explorer / Terminal / VS / VS Code)"
+              compact={compact}
               onClick={() => onOpenWorktree(worktreeTarget)}
-            >
-              <Icon name="external-link" size={13} /> Open worktree
-            </button>
+            />
           )}
-          <button
-            type="button"
-            className="agents-detail-btn"
-            title="Duplicate session"
+          <HeaderButton
+            icon="copy"
+            label="Duplicate"
+            hint="Duplicate session"
+            compact={compact}
             onClick={() => onDuplicate(session.id)}
-          >
-            <Icon name="copy" size={13} /> Duplicate
-          </button>
+          />
           {/* Only a running Claude session whose hooks reported its id can
               fork; the button is absent otherwise (FORK-12, FORK-13). */}
           {session.forkable && (
-            <button
-              type="button"
-              className="agents-detail-btn"
-              title="Fork this conversation into a new session; this one keeps running"
+            <HeaderButton
+              icon="git-branch"
+              label="Fork"
+              hint="Fork this conversation into a new session; this one keeps running"
+              compact={compact}
               onClick={() => onFork(session.id)}
-            >
-              <Icon name="git-branch" size={13} /> Fork
-            </button>
+            />
           )}
           {running ? (
-            <button type="button" className="agents-detail-btn" onClick={() => onStop(session.id)}>
-              Stop
-            </button>
+            <HeaderButton
+              icon="stop-square"
+              label="Stop"
+              compact={compact}
+              onClick={() => onStop(session.id)}
+            />
           ) : (
-            <button
-              type="button"
-              className="agents-detail-btn"
+            <HeaderButton
+              icon="refresh"
+              label="Respawn"
+              compact={compact}
               disabled={session.pathMissing}
               onClick={() => onRespawn(session.id)}
-            >
-              <Icon name="refresh" size={13} /> Respawn
-            </button>
+            />
           )}
           {!running && (
-            <button
-              type="button"
-              className="agents-detail-btn red"
+            <HeaderButton
+              icon="trash"
+              label="Remove"
+              red
+              compact={compact}
               onClick={() => onRemove(session.id)}
-            >
-              <Icon name="trash" size={13} /> Remove
-            </button>
+            />
           )}
         </div>
       </header>
@@ -378,6 +417,7 @@ function SessionDetail({
           undoByte={undoByteFor(agents, session.agent)}
           cwd={session.cwd}
           onToast={onToast}
+          onOpenFile={onOpenFile}
         />
       ) : (
         <div className="agents-detail-stopped">
@@ -395,4 +435,93 @@ function SessionDetail({
       )}
     </div>
   )
+}
+
+interface HeaderButtonProps {
+  icon: IconName
+  label: string
+  /** The tooltip beside a label; an icon alone says its label instead (file-panel-watch AC 15). */
+  hint?: string
+  compact: boolean
+  disabled?: boolean
+  red?: boolean
+  onClick: () => void
+}
+
+/** One of the session header's buttons: an icon, and its label while there is room for it. */
+function HeaderButton({
+  icon,
+  label,
+  hint,
+  compact,
+  disabled,
+  red,
+  onClick
+}: HeaderButtonProps): JSX.Element {
+  return (
+    <button
+      type="button"
+      className={`agents-detail-btn${red ? ' red' : ''}`}
+      aria-label={label}
+      title={compact ? label : hint}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <Icon name={icon} size={13} />
+      <span className="agents-detail-btn-label">{label}</span>
+    </button>
+  )
+}
+
+/**
+ * Whether the header's buttons show only their icons (file-panel-watch AC 14,
+ * 15). Measured with the labels on, before the browser paints, whenever the
+ * header changes width or its buttons change.
+ */
+function useCompactHeader(): { barRef: (bar: HTMLElement | null) => void; compact: boolean } {
+  const [bar, setBar] = useState<HTMLElement | null>(null)
+  const [compact, setCompact] = useState(false)
+
+  useEffect(() => {
+    if (!bar) return
+    const measure = (): void => setCompact(measureCompact(bar))
+    const resized = new ResizeObserver(measure)
+    resized.observe(bar)
+    // The buttons change with the session: it stops, or it can fork. As icons they
+    // are all one size, so a new set is seen by its names.
+    const changed = new MutationObserver(measure)
+    const actions = bar.querySelector('.agents-detail-actions')
+    if (actions) {
+      changed.observe(actions, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['aria-label']
+      })
+    }
+    return () => {
+      resized.disconnect()
+      changed.disconnect()
+    }
+  }, [bar])
+
+  return { barRef: setBar, compact }
+}
+
+function measureCompact(bar: HTMLElement): boolean {
+  const was = bar.classList.contains('compact')
+  bar.classList.remove('compact')
+  const style = getComputedStyle(bar)
+  const width = (selector: string): number =>
+    bar.querySelector<HTMLElement>(selector)?.offsetWidth ?? 0
+  const widths = {
+    room: bar.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+    fixed:
+      width('.agents-detail-tile') +
+      width('.agents-detail-time') +
+      parseFloat(style.columnGap) * (bar.childElementCount - 1),
+    labelled: width('.agents-detail-actions')
+  }
+  if (was) bar.classList.add('compact')
+  return headerIsCompact(widths)
 }
