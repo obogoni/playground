@@ -2,9 +2,10 @@
 
 Build: `npm run typecheck`; `npm run lint`
 Run unit: `npx vitest run src/main/panel-target.test.ts src/main/panel-read.test.ts src/renderer/src/lib/file-panel.test.ts src/renderer/src/lib/terminal-link-gesture.test.ts src/renderer/src/lib/terminal-link-provider.test.ts --reporter=verbose`
+Run app: `npx electron-vite build && node scripts/smoke-file-panel.mjs` (`xvfb-run -a` before `node` on a headless Linux, where the script stands in for `pwsh.exe` and for `links:probe` and `links:target`)
 Plan: `.specs/features/file-panel/plan.md`
 
-25 checks in 4 slices · 2 one-way doors · 0 open, of which 0 block
+28 checks in 4 slices · 2 one-way doors · 0 open, of which 0 block
 
 The walks and the picture run in the Windows VM (plan `## Assumptions`: "No Windows"), on a build of this branch; Playground does not start an agent on Linux.
 
@@ -15,6 +16,7 @@ The walks and the picture run in the Windows VM (plan `## Assumptions`: "No Wind
 **C1** - `links:target` answers `{ kind: 'text', path }` with the real path for a printed path inside the worktree (`src\a.ts` against `C:\Repo` → `C:\Repo\src\a.ts`), for an absolute path outside every worktree (`C:\Users\dev\.claude\plans\x.md`), for `~\notes.md` (home) and for a local `file:` URL; a URL with a host other than `localhost`, or another scheme, is `external` (AC 1, door 1)
 Proof: run unit | ✓ C1 targets a printed path, an outside path, a home path and a file URL as text
 Proof: run unit | ✓ C1 answers external for a non-local file URL and another scheme
+Proof: run app | PASS  C1 a Ctrl+click on a printed .md opens it rendered beside the terminal
 
 **C2** - A file is text when it is at most 1,048,576 bytes, its first 8,000 bytes hold no NUL, and its extension is none of the 9 (`.png .jpg .jpeg .gif .webp .bmp .ico .svg .pdf`, any case): 1,048,576 → text; 1,048,577 → external; `diagram.SVG` → external; `notes` → text; NUL at byte 7,999 → external; NUL at byte 8,000 → text; each of the 9 extensions → external (AC 2)
 Proof: run unit | ✓ C2 counts a file as text only under 1 MB, with no NUL in 8000 bytes and no image or pdf extension
@@ -30,15 +32,18 @@ Proof: walk - Ctrl+click a printed path, delete the file, Ctrl+click it again: t
 **C5** - The panel's first width is half the detail area; a drag is clamped so the panel and the terminal keep at least 320 px each: area 1200 → 600; drag to 100 → 320; drag to 1000 → 880; area 600 (too small for both) → 300 (AC 5)
 Proof: run unit | ✓ C5 starts at half the area and clamps a drag to 320 px on each side
 Proof: walk - open a file, read the panel's width against the detail area, drag the left edge both ways to the stops
+Proof: run app | PASS  C5 the panel opens at half the detail area
 
 **C6** - A tab opened from a click takes the keyboard focus into the panel; a click in the terminal gives it back to the terminal (AC 6)
 Proof: walk - Ctrl+click a file, press Ctrl+End (the panel's document scrolls, the agent gets no keys), click the terminal and type (the agent gets the keys)
+Proof: run app | PASS  C6 the open moves the focus into the document
 
 **C7** - `a.ts:42` and `a.ts:42:7` printed, and `file:///C:/a.ts:42:7` or `#L42C7`, carry line 42 (column 7) to the tab; a line outside `1..lineCount` (`0`, `99999` past the end) opens at the top; a `.md` opened with a line opens in Source (AC 7)
 Proof: run unit | ✓ C7 carries the printed line and column on a path hit
 Proof: run unit | ✓ C7 reads a line and column from a file URL suffix or fragment
 Proof: run unit | ✓ C7 reveals a line only inside the file and opens a markdown tab with a line in source
 Proof: walk - Ctrl+click `src\a.ts:42:7` printed in the terminal: the code tab shows line 42 with the cursor at column 7
+Proof: run app | PASS  C7 a printed :42:7 brings line 42 into view
 
 **C8** - A Shift+Ctrl press over a link is intercepted as `external` and opens with the system even for a text file; a Shift+Ctrl press over no link, and every other chord, still reach the agent (AC 8)
 Proof: run unit | ✓ C8 intercepts Shift+Ctrl over a link as external
@@ -63,6 +68,7 @@ Proof: run unit | ✓ C12 keys a tab by its real path, case and separator blind
 Proof: run unit | ✓ C12 reuses an open tab and bumps its flash
 Proof: run unit | ✓ C12 answers the long real path for a short name and the same path for a printed path and a file URL
 Proof: walk - Ctrl+click the same file twice: one tab, the document flashes and fades
+Proof: run app | PASS  C12 a second click reuses the tab and flashes it
 
 **C13** - A new tab is added at the right end and becomes active; 50 opens give 50 tabs in order; the strip scrolls horizontally when they do not fit (AC 13)
 Proof: run unit | ✓ C13 appends a new tab at the end, makes it active and has no limit
@@ -99,6 +105,7 @@ Proof: walk - change the open file on disk, press Reload from Disk: the new text
 **C21** - A `.md` or `.markdown` tab shows the `Source` (`<>`) / `Preview` (eye) toggle with the current one pressed, opens in `Preview` unless it was opened with a line, and keeps its choice while open; other files show no toggle (AC 21)
 Proof: run unit | ✓ C21 opens markdown in preview, keeps a toggled view, and gives other files no toggle
 Proof: walk - open a `.md`, press Source, switch tabs and back (Source kept), open a `.ts` (no toggle)
+Proof: run app | PASS  C21 a tab keeps its Source view across a tab switch
 
 **C22** - A link in a rendered `.md` in the panel resolves against the file's own folder: `#x` scrolls; `other.md#y`, `../up.md` and `../../x.ts` that are text open a panel tab (scrolled to `y`); `https` opens the browser; a folder or a non-text file opens with the system; a missing one shows `Link target not found: <path>` (AC 22)
 Proof: run unit | ✓ C22 bases a panel document's links on its own folder, the drive root included
@@ -125,6 +132,7 @@ Proof: walk - Ctrl+click 20 files so the strip scrolls: the last one opened is v
 
 **C28** - Only an open moves the keyboard focus into the panel's document: selecting a session whose work folder has a panel and coming back to the Agents direction leave the focus in the agent's terminal, and Reload from Disk leaves it on the button (found by the Verifier)
 Proof: walk - open a file, click the terminal, select another session of the same folder, go to Files and back to Agents, type each time (the keys reach the shell); press Reload from Disk (the focus is on the button, not in the document)
+Proof: run app | PASS  C28 coming back to Agents leaves the focus in the terminal
 
 ## Coverage
 
