@@ -1,11 +1,11 @@
 # file-panel proofs
 
-**HEAD**: 56b40a9
+**HEAD**: f92e314
 **Tree**: clean
 **Shell**: /bin/sh
 **Result**: 60 pass, 1 fail
 
-The unit and app rows were run on this HEAD, on Linux. The walk rows are the author's walk in the Windows VM recorded in `checks.md`; they were not walked again. The one failure is C11's picture, which the owner accepted as it is (`checks.md`, `**Settled mid-build:**`).
+The unit and app rows were run on this HEAD, on Linux. The walk rows are the author's walk in the Windows VM recorded in `checks.md`; they were not walked again. The one failure is C11's picture, which the owner accepted as it is (`checks.md`, `**Settled mid-build:**`). `file-panel-watch` changed C5 and C20 after the walk; the walk rows hold what `checks.md` says under `**Changed since the walk:**`.
 
 | Check | Proof | Result |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ The unit and app rows were run on this HEAD, on Linux. The walk rows are the aut
 | C3 | `run unit / ✓ C3 sends text to the panel and everything else to the system` | pass |
 | C4 | `run unit / ✓ C4 answers missing for a path that does not exist and for a stat failure` | pass |
 | C4 | `walk - Ctrl+click a printed path, delete the file, Ctrl+click it again: the toast reads <path> no longer exists and the ` | pass (Walked) |
-| C5 | `run unit / ✓ C5 starts at half the area and clamps a drag to 320 px on each side` | pass |
+| C5 | `run unit / ✓ C5 starts at half the area and stops a drag at 320 px for the panel and 420 px for the terminal` | pass |
 | C5 | `walk - open a file, read the panel's width against the detail area, drag the left edge both ways to the stops` | pass (Walked) |
 | C5 | `run app / PASS  C5 the panel opens at half the detail area` | pass |
 | C6 | `walk - Ctrl+click a file, press Ctrl+End (the panel's document scrolls, the agent gets no keys), click the terminal and ` | pass (Walked) |
@@ -76,24 +76,24 @@ The unit and app rows were run on this HEAD, on Linux. The walk rows are the aut
 `Run unit`
 
 ```
- ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseDown (LINK-14, LINK-15, LINK-16) > passes a Ctrl press over nothing to the agent (LINK-15) 1ms
- ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseDown (LINK-14, LINK-15, LINK-16) > passes a plain click on a link (LINK-16) 0ms
- ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseDown (LINK-14, LINK-15, LINK-16) > passes when right button 0ms
- ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseDown (LINK-14, LINK-15, LINK-16) > passes when middle button 0ms
- ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseDown (LINK-14, LINK-15, LINK-16) > passes when Alt held 0ms
- ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseDown (LINK-14, LINK-15, LINK-16) > passes when Meta held 0ms
- ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseDown (LINK-14, LINK-15, LINK-16) > passes when Shift and Alt held 0ms
  ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseDown (LINK-14, LINK-15, LINK-16) > C8 intercepts Shift+Ctrl over a link as external 1ms
  ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseDown (LINK-14, LINK-15, LINK-16) > C8 passes Shift+Ctrl over nothing to the agent 0ms
  ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseUp (LINK-17, LINK-18, LINK-30) > exports the drag threshold as 4 px 0ms
- ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseUp (LINK-17, LINK-18, LINK-30) > opens when the pointer moved less than 4 px 0ms
+ ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseUp (LINK-17, LINK-18, LINK-30) > opens when the pointer moved less than 4 px 4ms
  ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseUp (LINK-17, LINK-18, LINK-30) > ignores a release 4 px or further away (a drag) 0ms
  ✓ src/renderer/src/lib/terminal-link-gesture.test.ts > linkGestureOnMouseUp (LINK-17, LINK-18, LINK-30) > ignores a release with no pending press (blur cleared it, or nothing was intercepted) 0ms
+ ✓ src/main/panel-target.test.ts > panelTargetOf: where a Ctrl+click goes (file-panel S1) > C1 targets a printed path, an outside path, a home path and a file URL as text 5ms
+ ✓ src/main/panel-target.test.ts > panelTargetOf: where a Ctrl+click goes (file-panel S1) > C1 answers external for a non-local file URL and another scheme 1ms
+ ✓ src/main/panel-target.test.ts > panelTargetOf: where a Ctrl+click goes (file-panel S1) > C2 counts a file as text only under 1 MB, with no NUL in 8000 bytes and no image or pdf extension 5ms
+ ✓ src/main/panel-target.test.ts > panelTargetOf: where a Ctrl+click goes (file-panel S1) > C3 answers external for a folder and never reads it 1ms
+ ✓ src/main/panel-target.test.ts > panelTargetOf: where a Ctrl+click goes (file-panel S1) > C4 answers missing for a path that does not exist and for a stat failure 1ms
+ ✓ src/main/panel-target.test.ts > panelTargetOf: where a Ctrl+click goes (file-panel S1) > C7 reads a line and column from a file URL suffix or fragment 1ms
+ ✓ src/main/panel-target.test.ts > panelTargetOf: where a Ctrl+click goes (file-panel S1) > C12 answers the long real path for a short name and the same path for a printed path and a file URL 3ms
 
  Test Files  5 passed (5)
-      Tests  60 passed (60)
-   Start at  02:52:21
-   Duration  723ms (transform 426ms, setup 0ms, import 629ms, tests 87ms, environment 1ms)
+      Tests  68 passed (68)
+   Start at  03:18:56
+   Duration  1.15s (transform 770ms, setup 0ms, import 1.07s, tests 193ms, environment 5ms)
 ```
 
 `Run app`
@@ -106,5 +106,41 @@ The unit and app rows were run on this HEAD, on Linux. The walk rows are the aut
  5. PASS  C12 a second click reuses the tab and flashes it — ["plan.md","a.ts"]
  6. PASS  C28 coming back to Agents leaves the focus in the terminal — terminal
  7. PASS  C21 a tab keeps its Source view across a tab switch
-7 pass, 0 fail
+ 8. PASS  W1 a rename over the file shows its new text within 1 s — 265 ms
+ 9. PASS  W1 the update has no flash, no toast and no second tab
+10. PASS  W4 the block at the top stays at the top when text is added above it — -4 then -4 px, scrolled 1220 then 1258
+11. PASS  W4 the offset stays when the block at the top is gone — 1638 then 1638, at After 11
+12. PASS  W4 a version shorter than the offset shows its end
+13. PASS  W4 the reading point holds while a new diagram is drawn above it — -4 then -4 px
+14. PASS  W4 what the reader folded stays folded
+15. PASS  W4 a heading that every section repeats keeps its section, and anchors are renumbered — {"offset":-4,"after":"B line 1","anchors":"criteria criteria-1 criteria-2 criteria-3 criteria-4"}
+16. PASS  W4 the reading point holds when the panel changes width — 488 then 331 px wide, at Findings
+17. PASS  W2 five writes 50 ms apart are read once — 1 reads
+18. PASS  W3 a write to another file of the folder reads nothing
+19. PASS  W9 a deleted file strikes its tab within 1 s and keeps the text and the reading point — 268 ms
+20. PASS  W11 Reload from Disk on it keeps the text and the strike, and says so — /tmp/pg-smoke-7I9nCY/work/demo/docs/plan.md no longer exists
+21. PASS  W12 Reveal on a struck tab says the file is gone — /tmp/pg-smoke-7I9nCY/work/demo/docs/plan.md no longer exists
+22. PASS  W10 a file that is back lifts the strike and shows its content within 1 s — 260 ms
+23. PASS  W6 a file that turns binary shows the placeholder, and the document when it is text again — Findings
+24. PASS  W8 the watch moves to the new active tab
+25. PASS  W8 a tab that is not shown is not read
+26. PASS  W13 a tab shown again catches up at its reading point — {"text":"Findings","offset":-4}
+27. PASS  W13 a change read after the tab was left lands at the reading point too — {"text":"Findings","offset":-4}
+28. PASS  W8 leaving Agents stops the watch
+29. PASS  W13 coming back to Agents catches up at the reading point too — {"text":"Findings","offset":-4}
+30. PASS  W5 the first line in view stays when lines are added at the end — opened at 23, scrolled to 49, then 49
+31. PASS  W13 a code tab comes back at the line it was read at — 49, 49
+32. PASS  W5 a version with fewer lines shows its last ones — lines 44 to 81
+33. PASS  W15 the buttons keep their labels while they fit — terminal 1036 px, title 343
+34. PASS  W16 a drag stops where the terminal keeps 420 px — 420 px
+35. PASS  W14 the header keeps one line and its height at the narrowest terminal — 67 px high, title 27 px
+36. PASS  W15 without room each button is its icon, with the label as tooltip and name — Open worktree, Duplicate, Fork, Stop
+37. PASS  W16 the smallest window still fits both — 420 and 336 px
+38. PASS  W15 the labels come back with the buttons of another session — 111 111 111 111 101 000 000 000 000 000 000 000 000
+39. PASS  W16 a drag stops where the panel keeps 320 px — 320 px
+40. PASS  W14 the header keeps its height at the widths in between
+41. PASS  W17 closing the panel leaves the terminal at the same height — 159 then 159
+42. PASS  W8 closing the last tab stops the watch
+
+42 pass, 0 fail
 ```
