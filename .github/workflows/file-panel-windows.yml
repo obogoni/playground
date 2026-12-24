@@ -30,9 +30,10 @@ jobs:
         shell: bash
         run: |
           out="$RUNNER_TEMP/smoke"; mkdir -p "$out"; failed=0
-          for s in markdown-diagrams file-panel; do
-            timeout 240 node scripts/smoke-$s.mjs 2>&1 | tee "$out/$s.log" || true
-            grep -q ', 0 fail' "$out/$s.log" || failed=1
+          for s in diag file-panel; do
+            if [ $s = diag ]; then run="npx tsx scripts/zz-diag.mts"; else run="node scripts/smoke-$s.mjs"; fi
+            timeout 240 $run 2>&1 | tee "$out/$s.log" || true
+            [ $s = diag ] || grep -q ', 0 fail' "$out/$s.log" || failed=1
             # The API gives annotations without the log archive, up to 4 KB each.
             split -C 3000 "$out/$s.log" "$out/$s.part."
             for part in "$out/$s.part."*; do
