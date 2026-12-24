@@ -224,6 +224,8 @@ describe('PanelWatcher over the real disk', () => {
     })
     const next = async (act: () => void): Promise<PanelChanged | undefined> => {
       emitted.length = 0
+      // Two writes in one tick of the file clock, 1 ms or so on Windows, get the same time.
+      await new Promise((resolve) => setTimeout(resolve, 20))
       act()
       for (let i = 0; i < 80 && emitted.length === 0; i++) {
         await new Promise((resolve) => setTimeout(resolve, 25))
