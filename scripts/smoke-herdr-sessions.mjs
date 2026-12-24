@@ -280,7 +280,6 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
     ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
     ...(place.ownProfile ? [] : [`--user-data-dir=${place.userData}`]),
     `--remote-debugging-port=${port}`,
-    ...(process.env.SMOKE_FLAGS ? process.env.SMOKE_FLAGS.split(' ') : []),
     '--disable-component-update',
     '--disable-background-networking'
   ]
