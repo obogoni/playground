@@ -243,6 +243,14 @@ describe('worktreeStatus (SCRF-06, SCRF-11)', () => {
   })
 })
 
+describe('parsePorcelainBlocks — paths (HCS-35)', () => {
+  it('spells them as the platform does', () => {
+    const out = 'worktree /home/u/a b\nHEAD 1234567890\nbranch refs/heads/main\n'
+    expect(parsePorcelainBlocks(out, 'linux')[0].path).toBe('/home/u/a b')
+    expect(parsePorcelainBlocks('worktree C:/r/a\nbare\n', 'win32')[0].path).toBe('C:\\r\\a')
+  })
+})
+
 describe('parsePorcelainBlocks — locked line (WRFT-01 AC 3)', () => {
   let root: string
   let repo: string
@@ -1824,7 +1832,10 @@ describe('removeWorktree', () => {
   })
 
   it('refuses the primary checkout regardless of path casing/separators', async () => {
-    const result = await removeWorktree(repo, repo.toUpperCase().replaceAll('\\', '/'))
+    // Elsewhere than on Windows, case and separators name another folder (HCS-35).
+    const spelled =
+      process.platform === 'win32' ? repo.toUpperCase().replaceAll('\\', '/') : `${repo}/./`
+    const result = await removeWorktree(repo, spelled)
 
     expect(result.ok).toBe(false)
     expect(result.error).toMatch(/primary checkout/i)
