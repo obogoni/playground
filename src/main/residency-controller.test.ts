@@ -9,7 +9,12 @@ interface Harness {
   answer(quit: boolean): Promise<void>
 }
 
-function harness(running: number): Harness {
+function harness(
+  running: number,
+  opts: { outlive?: boolean; counting?: Promise<unknown> } = {}
+): Harness {
+  let counting = opts.counting ?? null
+  void counting?.then(() => (counting = null))
   const calls: string[] = []
   const confirms: number[] = []
   let settle: ((v: boolean) => void) | null = null
@@ -17,13 +22,16 @@ function harness(running: number): Harness {
     hideWindow: () => calls.push('hide'),
     revealWindow: () => calls.push('reveal'),
     runningCount: () => running,
+    counting: () => counting,
+    sessionsOutlive: () => opts.outlive ?? true,
     confirmQuit: (n) => {
       confirms.push(n)
       return new Promise<boolean>((resolve) => {
         settle = resolve
       })
     },
-    quit: () => calls.push('quit')
+    quit: () => calls.push('quit'),
+    restart: () => calls.push('restart')
   })
   return {
     ctrl,
@@ -56,9 +64,11 @@ describe('ResidencyController', () => {
       expect(h.calls).toEqual(['hide'])
     })
 
-    it('lets the window close once a quit is under way', () => {
+    it('lets the window close once a quit is under way', async () => {
       const h = harness(1)
-      h.ctrl.onBeforeQuit()
+      void h.ctrl.requestQuit()
+      await h.answer(true)
+      h.calls.length = 0
       const e = closeEvent()
       h.ctrl.onWindowClose(e)
       expect(e.prevented).toBe(false)
@@ -142,6 +152,98 @@ describe('ResidencyController', () => {
       await first
       void h.ctrl.requestQuit()
       expect(h.confirms).toEqual([3, 3])
+    })
+  })
+
+  describe('a quit nothing here started (HCS-16)', () => {
+    it("asks as the tray's Quit does, holding the quit back", async () => {
+      const h = harness(2)
+      const e = closeEvent()
+      h.ctrl.onBeforeQuit(e)
+      expect(e.prevented).toBe(true)
+      expect(h.confirms).toEqual([2])
+      await h.answer(true)
+      expect(h.calls).toEqual(['quit'])
+      const second = closeEvent()
+      h.ctrl.onBeforeQuit(second)
+      expect(second.prevented).toBe(false)
+    })
+
+    it('goes on once the running sessions are known', async () => {
+      let known = (): void => {}
+      const h = harness(2, { counting: new Promise<void>((resolve) => (known = resolve)) })
+      void h.ctrl.requestQuit()
+      expect(h.confirms).toEqual([])
+      known()
+      await new Promise((r) => setTimeout(r, 0))
+      expect(h.confirms).toEqual([2])
+    })
+  })
+
+  describe('what becomes of the sessions (design D5)', () => {
+    it('is undecided while the app stays', async () => {
+      const h = harness(1)
+      const pending = h.ctrl.requestQuit()
+      expect(h.ctrl.ending).toBeNull()
+      await h.answer(false)
+      await pending
+      expect(h.ctrl.ending).toBeNull()
+    })
+
+    it('a confirmed Quit stops them (HCS-17)', async () => {
+      const h = harness(1)
+      void h.ctrl.requestQuit()
+      await h.answer(true)
+      expect(h.ctrl.ending).toBe('stop')
+    })
+
+    it('a signal leaves them, unless the login session is closing (HCS-34, HCS-20)', () => {
+      const stray = harness(1)
+      stray.ctrl.onSignal(false)
+      expect(stray.ctrl.ending).toBe('leave')
+      expect(stray.confirms).toEqual([])
+      expect(stray.calls).toEqual(['quit'])
+      const logout = harness(1)
+      logout.ctrl.onSignal(true)
+      expect(logout.ctrl.ending).toBe('stop')
+    })
+
+    it('the first decision stands', () => {
+      const h = harness(1)
+      h.ctrl.onSessionEnd()
+      h.ctrl.onSignal(false)
+      expect(h.ctrl.ending).toBe('stop')
+    })
+  })
+
+  describe('Restart to update (HCS-21, HCS-22, HCS-28)', () => {
+    it('restarts without asking, leaving the sessions running', async () => {
+      const h = harness(3)
+      await h.ctrl.requestRestart()
+      expect(h.confirms).toEqual([])
+      expect(h.calls).toEqual(['restart'])
+      expect(h.ctrl.ending).toBe('leave')
+    })
+
+    it('asks first when sessions end with the app', async () => {
+      const h = harness(3, { outlive: false })
+      const cancelled = h.ctrl.requestRestart()
+      expect(h.confirms).toEqual([3])
+      await h.answer(false)
+      await cancelled
+      expect(h.calls).toEqual([])
+      void h.ctrl.requestRestart()
+      await h.answer(true)
+      expect(h.calls).toEqual(['restart'])
+    })
+
+    it('is in the menu, between the other two, only once an update is downloaded', () => {
+      const h = harness(1)
+      h.ctrl.onUpdateReady()
+      const menu = h.ctrl.menuTemplate()
+      expect(menu.map((i) => i.label)).toEqual(['Open Playground', 'Restart to update', 'Quit'])
+      menu[1].click()
+      expect(h.calls).toEqual(['restart'])
     })
   })
 
