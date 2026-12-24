@@ -280,6 +280,7 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
     ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
     ...(place.ownProfile ? [] : [`--user-data-dir=${place.userData}`]),
     `--remote-debugging-port=${port}`,
+    ...(process.env.SMOKE_FLAGS ? process.env.SMOKE_FLAGS.split(' ') : []),
     '--disable-component-update',
     '--disable-background-networking'
   ]
@@ -763,16 +764,20 @@ const SCENARIOS = {
       !there && hooksOf(place, agent.pid).join() === 'SessionStart 204'
     )
     const { id } = await starting
-    await sleep(200)
+    const began = Date.now()
+    await sleep(Number(process.env.EARLY_MS))
+    const killed = Date.now()
     await crash(app)
     order(place, agent.pid, 'end')
+    await until(() => !existsSync(join(place.agents, `${agent.pid}.do`)), 5000, 5)
+    const ended = Date.now() - killed
     await sleep(1000)
     app = await launch(place)
     const back = await app.one(id)
     check(
       'and it comes back with its state all the same (HCS-10)',
       back.activity?.state === 'waiting' && back.forkable === true,
-      `${back.status}, ${JSON.stringify(back.activity ?? null)}`
+      `${back.status}, ${JSON.stringify(back.activity ?? null)}, forkable ${back.forkable}, spawn to kill ${killed - began} ms, end taken ${ended} ms, dir ${readdirSync(place.agents).map((f) => f + ':' + readFileSync(join(place.agents, f), 'utf8').length).join(' ')}`
     )
     return app
   },
