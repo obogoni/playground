@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import type { HcTransport } from './hc-connection'
 import { hcDir, hcFileName, type HcBuild } from './hc-install'
 import { HC_ANSWER_MS, type HcShell } from './hc-port'
@@ -39,7 +39,7 @@ export function hcEnv(
   if ((options.platform ?? process.platform) === 'linux') {
     const own = `/run/user/${options.uid ?? process.getuid?.()}`
     const runtime = env.XDG_RUNTIME_DIR || (exists(own) ? own : undefined)
-    if (runtime) env.XDG_RUNTIME_DIR = join(runtime, 'playground')
+    if (runtime) env.XDG_RUNTIME_DIR = posix.join(runtime, 'playground')
   }
   return env
 }
