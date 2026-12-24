@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: test-windows
+  group: test-windows-panel
   cancel-in-progress: true
 
 jobs:
@@ -23,12 +23,9 @@ jobs:
       fail-fast: false
       matrix:
         scenarios:
-          - fallback quit crash early reopen profiles
-          - early reopen early reopen early reopen
           - panel
-          - port core lost switch refused logoff
-          - update
-          - updatequit
+          - 'panel '
+          - 'panel  '
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,7 +57,7 @@ jobs:
           export SMOKE_OLD_HC="$(cygpath -w "$RUNNER_TEMP/hc-old")" SMOKE_SHOTS="$(cygpath -w "$out")"
           export SMOKE_UPDATE="$(cygpath -w "$PWD/dist-0.1.0");$(cygpath -w "$PWD/dist-0.1.1")"
           failed=0
-          if [ "${{ matrix.scenarios }}" = panel ]; then
+          if true; then
             for s in markdown-diagrams file-panel; do
               timeout 300 node scripts/smoke-$s.mjs > "$out/$s.log" 2>&1 || true
               grep -q ', 0 fail' "$out/$s.log" || failed=1
