@@ -12,6 +12,17 @@ const assistant = (stop_reason: string | null, extra = {}): unknown => ({
   ...extra
 })
 const user = { type: 'user', message: { role: 'user', content: 'go' } }
+const says = (text: string, extra = {}): unknown => ({
+  type: 'user',
+  message: { role: 'user', content: text },
+  ...extra
+})
+const interrupted = (text: string): unknown => ({
+  type: 'user',
+  message: { role: 'user', content: [{ type: 'text', text }] }
+})
+const command = says('<command-name>/model</command-name>\n<command-args></command-args>')
+const output = says('<local-command-stdout>Set model</local-command-stdout>')
 const turnDuration = { type: 'system', subtype: 'turn_duration' }
 const noise = [
   { type: 'attachment' },
@@ -27,6 +38,29 @@ describe('turnFromTail (HCS-10, HCS-11)', () => {
     ['a tool result', [assistant('tool_use'), user], 'working'],
     ['a new prompt after an ended turn', [assistant('end_turn'), turnDuration, user], 'working'],
     ['an answer being written', [user, assistant(null)], 'working'],
+    ['a turn interrupted', [user, interrupted('[Request interrupted by user]')], 'waiting'],
+    [
+      'a turn interrupted in a tool',
+      [assistant('tool_use'), user, interrupted('[Request interrupted by user for tool use]')],
+      'waiting'
+    ],
+    [
+      'a prompt after an interruption',
+      [interrupted('[Request interrupted by user]'), user],
+      'working'
+    ],
+    ['a command with no agent in it', [assistant('end_turn'), command, output], 'waiting'],
+    ['one while a turn goes on', [user, assistant('tool_use'), command, output], 'working'],
+    ['a command the agent answers', [assistant('end_turn'), command], 'working'],
+    [
+      'a shell line and a note of Claude Code',
+      [
+        assistant('end_turn'),
+        says('<bash-input>ls</bash-input><bash-stdout>a</bash-stdout>'),
+        says('note', { isMeta: true })
+      ],
+      'waiting'
+    ],
     ['entries it does not know after the end', [assistant('end_turn'), ...noise], 'waiting'],
     [
       "a subagent's entries after the end",
