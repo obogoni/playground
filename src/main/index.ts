@@ -13,7 +13,7 @@ import {
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, realpath, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { join, resolve } from 'path'
@@ -42,7 +42,7 @@ import {
 } from './diagnostics'
 import { diffStats, readDiffSides } from './file-diff'
 import { discardChanges } from './file-discard'
-import { readForView } from './file-reader'
+import { readAbsoluteForView, readForView } from './file-reader'
 import { changedSince, listBases, listDir } from './file-tree'
 import { FileWatcher, type Scheduler } from './file-watcher'
 import { git } from './git'
@@ -72,6 +72,7 @@ import { parseRemote } from './remote-url'
 import { scrubAuthEnv } from './scrub-auth-env'
 import { SessionManager, type ActivityHooks, type EmitFn } from './session-manager'
 import { LinkOpener } from './link-opener'
+import { panelTargetOf } from './panel-target'
 import { SessionNamePoller } from './session-name-poller'
 import { SessionNotifier } from './session-notifier'
 import { UnseenBadge } from './unseen-badge'
@@ -587,6 +588,38 @@ app.whenReady().then(() => {
   handle('links:openUrl', ({ url }) => linkOpener.openUrl(url))
   handle('links:openPath', ({ cwd, pathText }) => linkOpener.openPath(cwd, pathText))
   handle('links:openFileUrl', ({ url }) => linkOpener.openFileUrl(url))
+  // The file panel (file-panel S1): what a Ctrl+click points at, and the read
+  // of any absolute path, beside the worktree-bound `files:read` (door 1).
+  handle('links:target', (request) =>
+    panelTargetOf(
+      {
+        homedir,
+        stat,
+        realpath: (path) => realpath(path),
+        readHead: async (path, bytes) => {
+          const handle = await open(path, 'r')
+          try {
+            const buffer = Buffer.alloc(bytes)
+            const { bytesRead } = await handle.read(buffer, 0, bytes, 0)
+            return buffer.subarray(0, bytesRead)
+          } finally {
+            await handle.close()
+          }
+        }
+      },
+      request
+    )
+  )
+  handle('panel:read', ({ path }) => readAbsoluteForView(path))
+  handle('panel:reveal', async ({ path }) => {
+    try {
+      await stat(path)
+    } catch {
+      return { ok: false, error: `${path} no longer exists` }
+    }
+    shell.showItemInFolder(path)
+    return { ok: true }
+  })
 
   const adoGateway = new AdoGateway()
   const taskBoard = new TaskBoard(configStore, adoGateway)

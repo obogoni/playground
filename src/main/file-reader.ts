@@ -18,6 +18,23 @@ export async function readForView(worktreePath: string, relPath: string): Promis
   if (full === null) {
     return { kind: 'error', message: `${relPath} is outside the worktree` }
   }
+  return readFull(full)
+}
+
+/**
+ * Reads any absolute path for the file panel (`panel:read`, file-panel door 1):
+ * the same bounds and outcomes as `readForView`, without the worktree fence,
+ * because the panel opens what the user Ctrl+clicked wherever it is. A
+ * relative path is refused: nothing here resolves one against a folder.
+ */
+export async function readAbsoluteForView(absolutePath: string): Promise<FileContent> {
+  if (!isAbsolute(absolutePath)) {
+    return { kind: 'error', message: `${absolutePath} is not an absolute path` }
+  }
+  return readFull(absolutePath)
+}
+
+async function readFull(full: string): Promise<FileContent> {
   let size: number
   try {
     const info = await stat(full)

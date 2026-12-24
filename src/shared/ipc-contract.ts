@@ -30,6 +30,7 @@ import type {
 } from './files'
 import type { CommitLists, GitOp, GitOpResult, SyncState } from './git'
 import type { ProbeResult } from './links'
+import type { PanelTarget, PanelTargetRequest } from './panel'
 import type { LoginItemResult, LoginItemState } from './login-item'
 import type { PromptEntry } from './prompt-template'
 import type { AgentPreset, AgentPresetChangeResult, AgentPresetListing } from './agent-presets'
@@ -83,6 +84,12 @@ export interface IpcContract {
   'links:openPath': { req: { cwd: string; pathText: string }; res: LaunchResult }
   /** Opens an OSC 8 `file://` target through the same rules as `links:openPath`; any other URL is refused (LINK-21). */
   'links:openFileUrl': { req: { url: string }; res: LaunchResult }
+  /** What a Ctrl+click points at for the file panel: text (with its real path), external or missing (file-panel door 1). */
+  'links:target': { req: PanelTargetRequest; res: PanelTarget }
+  /** Reads any absolute path with the Files viewer's bounds; a relative path is `error` (file-panel door 1). */
+  'panel:read': { req: { path: string }; res: FileContent }
+  /** Opens Explorer with the file selected (the panel tab's "Reveal in File Explorer"). */
+  'panel:reveal': { req: { path: string }; res: LaunchResult }
   /** git worktree add at the flat-sibling path; failures are returned, never thrown. */
   'worktrees:create': {
     req: {
