@@ -1,11 +1,11 @@
 # file-panel proofs
 
-**HEAD**: f92e314
+**HEAD**: 5d70ccc
 **Tree**: clean
 **Shell**: /bin/sh
 **Result**: 60 pass, 1 fail
 
-The unit and app rows were run on this HEAD, on Linux. The walk rows are the author's walk in the Windows VM recorded in `checks.md`; they were not walked again. The one failure is C11's picture, which the owner accepted as it is (`checks.md`, `**Settled mid-build:**`). `file-panel-watch` changed C5 and C20 after the walk; the walk rows hold what `checks.md` says under `**Changed since the walk:**`.
+The unit and app rows were run on this HEAD, on Linux. The walk rows are the author's walk in the Windows VM recorded in `checks.md`; they were not walked again. The one failure is C11's picture, which the owner accepted as it is (`checks.md`, `**Settled mid-build:**`). `file-panel-watch` changed C5 and C20 after the walk; the walk rows hold what `checks.md` says under `**Changed since the walk:**`. The app rows also passed on Windows (`file-panel-watch/proofs.md`).
 
 | Check | Proof | Result |
 | --- | --- | --- |
@@ -99,48 +99,50 @@ The unit and app rows were run on this HEAD, on Linux. The walk rows are the aut
 `Run app`
 
 ```
-1. PASS  C1 a Ctrl+click on a printed .md opens it rendered beside the terminal — ["plan.md"]
- 2. PASS  C5 the panel opens at half the detail area — 488 of 976
- 3. PASS  C6 the open moves the focus into the document
- 4. PASS  C7 a printed :42:7 brings line 42 into view — lines 23 to 60
- 5. PASS  C12 a second click reuses the tab and flashes it — ["plan.md","a.ts"]
- 6. PASS  C28 coming back to Agents leaves the focus in the terminal — terminal
- 7. PASS  C21 a tab keeps its Source view across a tab switch
- 8. PASS  W1 a rename over the file shows its new text within 1 s — 265 ms
- 9. PASS  W1 the update has no flash, no toast and no second tab
-10. PASS  W4 the block at the top stays at the top when text is added above it — -4 then -4 px, scrolled 1220 then 1258
-11. PASS  W4 the offset stays when the block at the top is gone — 1638 then 1638, at After 11
-12. PASS  W4 a version shorter than the offset shows its end
-13. PASS  W4 the reading point holds while a new diagram is drawn above it — -4 then -4 px
-14. PASS  W4 what the reader folded stays folded
-15. PASS  W4 a heading that every section repeats keeps its section, and anchors are renumbered — {"offset":-4,"after":"B line 1","anchors":"criteria criteria-1 criteria-2 criteria-3 criteria-4"}
-16. PASS  W4 the reading point holds when the panel changes width — 488 then 331 px wide, at Findings
-17. PASS  W2 five writes 50 ms apart are read once — 1 reads
-18. PASS  W3 a write to another file of the folder reads nothing
-19. PASS  W9 a deleted file strikes its tab within 1 s and keeps the text and the reading point — 268 ms
-20. PASS  W11 Reload from Disk on it keeps the text and the strike, and says so — /tmp/pg-smoke-7I9nCY/work/demo/docs/plan.md no longer exists
-21. PASS  W12 Reveal on a struck tab says the file is gone — /tmp/pg-smoke-7I9nCY/work/demo/docs/plan.md no longer exists
-22. PASS  W10 a file that is back lifts the strike and shows its content within 1 s — 260 ms
-23. PASS  W6 a file that turns binary shows the placeholder, and the document when it is text again — Findings
-24. PASS  W8 the watch moves to the new active tab
-25. PASS  W8 a tab that is not shown is not read
-26. PASS  W13 a tab shown again catches up at its reading point — {"text":"Findings","offset":-4}
-27. PASS  W13 a change read after the tab was left lands at the reading point too — {"text":"Findings","offset":-4}
-28. PASS  W8 leaving Agents stops the watch
-29. PASS  W13 coming back to Agents catches up at the reading point too — {"text":"Findings","offset":-4}
-30. PASS  W5 the first line in view stays when lines are added at the end — opened at 23, scrolled to 49, then 49
-31. PASS  W13 a code tab comes back at the line it was read at — 49, 49
-32. PASS  W5 a version with fewer lines shows its last ones — lines 44 to 81
-33. PASS  W15 the buttons keep their labels while they fit — terminal 1036 px, title 343
-34. PASS  W16 a drag stops where the terminal keeps 420 px — 420 px
-35. PASS  W14 the header keeps one line and its height at the narrowest terminal — 67 px high, title 27 px
-36. PASS  W15 without room each button is its icon, with the label as tooltip and name — Open worktree, Duplicate, Fork, Stop
-37. PASS  W16 the smallest window still fits both — 420 and 336 px
-38. PASS  W15 the labels come back with the buttons of another session — 111 111 111 111 101 000 000 000 000 000 000 000 000
-39. PASS  W16 a drag stops where the panel keeps 320 px — 320 px
-40. PASS  W14 the header keeps its height at the widths in between
-41. PASS  W17 closing the panel leaves the terminal at the same height — 159 then 159
-42. PASS  W8 closing the last tab stops the watch
+SKIP  W7: no 8.3 short names here
+ 1. PASS  W8 the watch lets go of the folder when the tab closes — renaming a folder above it: renamed while shown, renamed once closed
+ 2. PASS  C1 a Ctrl+click on a printed .md opens it rendered beside the terminal — ["plan.md"]
+ 3. PASS  C5 the panel opens at half the detail area — 488 of 976
+ 4. PASS  C6 the open moves the focus into the document
+ 5. PASS  C7 a printed :42:7 brings line 42 into view — lines 23 to 60
+ 6. PASS  C12 a second click reuses the tab and flashes it — ["plan.md","a.ts"]
+ 7. PASS  C28 coming back to Agents leaves the focus in the terminal — terminal
+ 8. PASS  C21 a tab keeps its Source view across a tab switch
+ 9. PASS  W1 a rename over the file shows its new text within 1 s — 273 ms
+10. PASS  W1 the update has no flash, no toast and no second tab
+11. PASS  W4 the block at the top stays at the top when text is added above it — -4 then -4 px, scrolled 1220 then 1258
+12. PASS  W4 the offset stays when the block at the top is gone — 1638 then 1638, at After 11
+13. PASS  W4 a version shorter than the offset shows its end
+14. PASS  W4 the reading point holds while a new diagram is drawn above it — -4 then -4 px
+15. PASS  W4 what the reader folded stays folded
+16. PASS  W4 a heading that every section repeats keeps its section, and anchors are renumbered — {"offset":-4,"after":"B line 1","anchors":"criteria criteria-1 criteria-2 criteria-3 criteria-4"}
+17. PASS  W4 the reading point holds when the panel changes width — 488 then 331 px wide, at Findings
+18. PASS  W2 five writes 50 ms apart are read once — 1 reads
+19. PASS  W3 a write to another file of the folder reads nothing
+20. PASS  W9 a deleted file strikes its tab within 1 s and keeps the text and the reading point — 268 ms
+21. PASS  W11 Reload from Disk on it keeps the text and the strike, and says so — /tmp/pg-smoke-xzoDEc/work/demo/docs/plan.md no longer exists
+22. PASS  W12 Reveal on a struck tab says the file is gone — /tmp/pg-smoke-xzoDEc/work/demo/docs/plan.md no longer exists
+23. PASS  W10 a file that is back lifts the strike and shows its content within 1 s — 272 ms
+24. PASS  W6 a file that turns binary shows the placeholder, and the document when it is text again — Findings
+25. PASS  W8 the watch moves to the new active tab
+26. PASS  W8 a tab that is not shown is not read
+27. PASS  W13 a tab shown again catches up at its reading point — {"text":"Findings","offset":-4}
+28. PASS  W13 a change read after the tab was left lands at the reading point too — {"text":"Findings","offset":-4}
+29. PASS  W8 leaving Agents stops the watch
+30. PASS  W13 coming back to Agents catches up at the reading point too — {"text":"Findings","offset":-4}
+31. PASS  W5 the first line in view stays when lines are added at the end — opened at 23, scrolled to 49, then 49
+32. PASS  W13 a code tab comes back at the line it was read at — 49, 49
+33. PASS  W5 a version with fewer lines shows its last ones — lines 44 to 81
+34. PASS  W15 the buttons keep their labels while they fit — terminal 1036 px, title 343
+35. PASS  W16 a drag stops where the terminal keeps 420 px — 420 px
+36. PASS  W14 the header keeps one line and its height at the narrowest terminal — 67 px high, title 27 px
+37. PASS  W15 without room each button is its icon, with the label as tooltip and name — Open worktree, Duplicate, Fork, Stop
+38. PASS  W16 the smallest window still fits both — 420 and 336 px
+39. PASS  W15 the labels come back with the buttons of another session — 111 111 111 111 101 000 000 000 000 000 000 000 000
+40. PASS  W16 a drag stops where the panel keeps 320 px — 320 px
+41. PASS  W14 the header keeps its height at the widths in between
+42. PASS  W17 closing the panel leaves the terminal at the same height — 159 then 159
+43. PASS  W8 closing the last tab stops the watch
 
-42 pass, 0 fail
+43 pass, 0 fail
 ```
