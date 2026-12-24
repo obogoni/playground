@@ -37,7 +37,7 @@ The app never links to hc or derives its endpoint: it runs `hc server start`, th
 
 ## Decisions
 
-**D1. One hc session per profile (HCS-08).** The profile is the userData folder. `profileOf(userData)` gives the hc session name `playground-<8 hex of sha256(userData)>`, the hook folder and the folder for hc's binaries. `configureProfile()` runs before the single-instance lock and moves a dev run (`!app.isPackaged`) to `<appData>/Playground-dev`; an explicit `--user-data-dir` still wins.
+**D1. One hc session per profile (HCS-08).** The profile is the userData folder (`src/main/profile.ts`). Its path gives the hc session name, `playground-<8 hex of sha256(path)>`; the hook port and settings stay inside it. A dev run (`!app.isPackaged`) moves to `<appData>/Playground-dev` before the single-instance lock is taken; an explicit `--user-data-dir` still wins. A dev run therefore starts with an empty profile the first time.
 
 **D2. The terminal carries its own record.** Everything recovery needs and `config.json` may not have is one hc label, `playground`, holding JSON: session `id`, `agent`, `title`, `cwd`, `command`, `task`, `followedPath`, hook `token`, `hookPort`, Claude `session_id` and `transcript_path`. It is written at `terminal.run` and rewritten when one of them changes. A terminal no config session names (HCS-18) is rebuilt from it.
 
@@ -67,7 +67,11 @@ The app never links to hc or derives its endpoint: it runs `hc server start`, th
 
 **D11. Nothing starts before the host is known.** `sessions:list` and every session action wait for `SessionHost.ready` (hc up, or the fallback chosen, 10 s at most) and for recovery, so the rail never shows a running session as stopped and Respawn can never start a second agent beside a live one. New sessions also wait for the hook port.
 
-**D12. Linux launch line (HCS-33).** `/bin/sh -c '"$0" -i -c "$1"; exec "$0" -i' <shell> <line>`: the user's shell runs the line with its interactive files, and the outer `sh` puts a fresh prompt in its place when it ends, even by Ctrl+C.
+**D12. Linux launch line (HCS-33).** `/bin/sh -c 'trap : INT; "$0" -i -c "$1\n:"; exec "$0" -i' <shell> <line>`: the user's shell runs the line with its interactive files, and the outer `sh` puts a fresh prompt in its place when it ends. The line travels as an argument, so nothing quotes it twice. The last `:` keeps bash from replacing itself with the agent, which breaks Ctrl+C; the trap keeps `sh` alive when Ctrl+C reaches it too, as under fish. Checked in a terminal with bash, zsh, dash and fish.
+
+**D13. Restart to update closes down first (HCS-22).** electron-updater starts the new AppImage before the old process is gone, and the new one needs the instance lock and the hook port. So the app lets go of herdr-core, closes the hours and the hook server, releases the lock, and only then calls `quitAndInstall`. If nothing was installed 10 s later it starts itself again.
+
+**D14. Old builds go when nothing can run from them.** `hc/<old version>/` is removed only after a Quit has stopped the core and its holders. When herdr-core is unavailable, a Quit still sweeps what an earlier run left in it (N1).
 
 ## Failure handling
 

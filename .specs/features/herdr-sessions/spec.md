@@ -204,7 +204,7 @@ The owner asked for this feature to run on Linux first ("mas preciso que vc rode
 | --- | --- | --- |
 | HCS-01, External behavior row 1 | `pwsh -NoExit -Command <line>` or `cmd /K <line>` | HCS-33: the line runs in the user's own shell, which stays open at a prompt afterwards |
 | HCS-02 | the process killed from Task Manager | the process killed by any signal: `SIGKILL`, and also `SIGTERM`, `SIGINT` and `SIGHUP`, which nobody chose in the app (HCS-34) |
-| HCS-07 | `%LOCALAPPDATA%\Playground\hc\<version>\hc.exe` | `${XDG_DATA_HOME:-~/.local/share}/Playground/hc/<version>/hc` |
+| HCS-07 | `%LOCALAPPDATA%\Playground\hc\<version>\hc.exe` | `${XDG_DATA_HOME:-~/.local/share}/playground/hc/<version>/hc` (`playground` is the name Electron gives the packaged app's profile on Linux) |
 | HCS-08 | dev run in `%APPDATA%\Playground-dev` | dev run in `${XDG_CONFIG_HOME:-~/.config}/Playground-dev` |
 | HCS-08 | named pipe carrying the account and the session | Unix socket in a directory only the user can enter |
 | HCS-17, HCS-19 | the terminal's job object ends every process it started | hc ends the terminal's own processes; the app then ends the ones that left it (`setsid`, `nohup`), found by the hc variables they inherited |
