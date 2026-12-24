@@ -1,0 +1,60 @@
+name: Herdr sessions on Windows
+
+# Temporary: runs the herdr-sessions smoke on a Windows machine while the feature
+# is validated there. Removed before the pull request.
+on:
+  push:
+    branches: [feature/herdr-sessions]
+    paths-ignore: ['.specs/**', '**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: herdr-windows
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Fetch herdr-core, the shipped build and the one before it
+        shell: bash
+        run: |
+          npm run hc:fetch -- --version 0.1.22
+          mv resources/hc/win32-x64 "$RUNNER_TEMP/hc-old"
+          npm run hc:fetch
+          ls -R resources/hc
+      - run: npx electron-vite build
+      - name: Smoke
+        id: smoke
+        shell: bash
+        env:
+          SMOKE_KEEP: ''
+        run: |
+          export SMOKE_OLD_HC="$(cygpath -w "$RUNNER_TEMP/hc-old")"
+          export SMOKE_SHOTS="$(cygpath -w "$RUNNER_TEMP/shots")"
+          mkdir -p "$RUNNER_TEMP/shots"
+          failed=0
+          for s in fallback quit crash profiles port core lost switch logoff; do
+            timeout 240 node scripts/smoke-herdr-sessions.mjs $s 2>&1 | tee "$RUNNER_TEMP/shots/$s.log" || true
+            grep -q 'checks passed' "$RUNNER_TEMP/shots/$s.log" || echo " 0. FAIL  [$s] no result" | tee -a "$RUNNER_TEMP/shots/$s.log"
+            grep -q FAIL "$RUNNER_TEMP/shots/$s.log" && failed=1
+            # One annotation per scenario: the API gives them without the log archive.
+            body="$(grep -v '^$' "$RUNNER_TEMP/shots/$s.log" | tail -c 3500 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')"
+            echo "::notice title=smoke $s::$body"
+          done
+          exit $failed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke
+          path: ${{ runner.temp }}/shots
