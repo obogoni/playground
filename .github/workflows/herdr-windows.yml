@@ -18,7 +18,15 @@ concurrency:
 jobs:
   smoke:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenarios:
+          - fallback quit crash profiles
+          - port core lost switch logoff
+          - update
+          - updatequit
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,30 +39,31 @@ jobs:
         run: |
           npm run hc:fetch -- --version 0.1.22
           mv resources/hc/win32-x64 "$RUNNER_TEMP/hc-old"
-          npm run hc:fetch
-          ls -R resources/hc
+          if [[ "${{ matrix.scenarios }}" != update* ]]; then npm run hc:fetch; fi
       - run: npx electron-vite build
-      - name: Smoke
-        id: smoke
+      - name: Installers of two versions, the first with the older herdr-core
+        if: startsWith(matrix.scenarios, 'update')
         shell: bash
-        env:
-          SMOKE_KEEP: ''
         run: |
-          export SMOKE_OLD_HC="$(cygpath -w "$RUNNER_TEMP/hc-old")"
-          export SMOKE_SHOTS="$(cygpath -w "$RUNNER_TEMP/shots")"
-          mkdir -p "$RUNNER_TEMP/shots"
+          sed -i '/^publish:/,$d' electron-builder.yml
+          printf 'publish:\n  provider: generic\n  url: http://127.0.0.1:8766\n' >> electron-builder.yml
+          pack() { npx electron-builder --win nsis --publish never -c.extraMetadata.version=$1 "-c.directories.output=dist-$1" 2>&1 | tail -4; }
+          mkdir -p resources/hc && cp -r "$RUNNER_TEMP/hc-old" resources/hc/win32-x64 && pack 0.1.0
+          rm -r resources/hc/win32-x64 && npm run hc:fetch && pack 0.1.1
+          ls dist-0.1.0 dist-0.1.1
+      - name: Smoke
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/smoke"; mkdir -p "$out"
+          export SMOKE_OLD_HC="$(cygpath -w "$RUNNER_TEMP/hc-old")" SMOKE_SHOTS="$(cygpath -w "$out")"
+          export SMOKE_UPDATE="$(cygpath -w "$PWD/dist-0.1.0");$(cygpath -w "$PWD/dist-0.1.1")"
           failed=0
-          for s in fallback quit crash profiles port core lost switch logoff; do
-            timeout 240 node scripts/smoke-herdr-sessions.mjs $s 2>&1 | tee "$RUNNER_TEMP/shots/$s.log" || true
-            grep -q 'checks passed' "$RUNNER_TEMP/shots/$s.log" || echo " 0. FAIL  [$s] no result" | tee -a "$RUNNER_TEMP/shots/$s.log"
-            grep -q FAIL "$RUNNER_TEMP/shots/$s.log" && failed=1
+          for s in ${{ matrix.scenarios }}; do
+            timeout 400 node scripts/smoke-herdr-sessions.mjs $s 2>&1 | tee "$out/$s.log" || true
+            grep -q 'checks passed' "$out/$s.log" || echo " 0. FAIL  [$s] no result" | tee -a "$out/$s.log"
+            grep -q FAIL "$out/$s.log" && failed=1
             # One annotation per scenario: the API gives them without the log archive.
-            body="$(grep -v '^$' "$RUNNER_TEMP/shots/$s.log" | tail -c 3500 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')"
+            body="$(grep -v '^$' "$out/$s.log" | tail -c 3500 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')"
             echo "::notice title=smoke $s::$body"
           done
           exit $failed
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: smoke
-          path: ${{ runner.temp }}/shots
