@@ -5,7 +5,7 @@ Run unit: `npx vitest run src/main/panel-watcher.test.ts src/renderer/src/lib/fi
 Run app: `npx electron-vite build && node scripts/smoke-file-panel.mjs` (`xvfb-run -a` before `node` on a headless Linux, where the script stands in for `pwsh.exe` and for `links:probe` and `links:target`)
 Plan: `.specs/features/file-panel-watch/plan.md`
 
-17 checks in 4 slices · 1 one-way door · 1 open (W7, Windows only), which does not block the build
+17 checks in 4 slices · 1 one-way door · 0 open
 
 The checks are numbered `W1..W17`, one per criterion of the plan, because `scripts/smoke-file-panel.mjs` and `file-panel.test.ts` also hold `file-panel`'s `C` rows.
 
@@ -57,7 +57,7 @@ Proof: run unit | ✓ W6 shows a placeholder when the file stops being text, and
 Proof: run app | PASS  W6 a file that turns binary shows the placeholder, and the document when it is text again
 
 **W7** - A tab opened through an 8.3 short name is watched by its long path, updates arrive and the main process stays up (AC 7)
-Proof: open | on Windows, Ctrl+click `C:\Users\MAUROP~1\x.md`, change the file: the new text shows and Playground keeps running
+Proof: run app on Windows | PASS  W7 a file opened by its 8.3 short name is followed by its long one
 
 **W8** - One file is watched at most: the watch moves with the active tab and stops when the last tab closes or Agents is left; a tab that is not shown is not read (AC 8)
 Proof: run unit | ✓ W8 watches at most one file: the last request wins and null stops
@@ -67,6 +67,7 @@ Proof: run app | PASS  W8 the watch moves to the new active tab
 Proof: run app | PASS  W8 a tab that is not shown is not read
 Proof: run app | PASS  W8 leaving Agents stops the watch
 Proof: run app | PASS  W8 closing the last tab stops the watch
+Proof: run app | PASS  W8 the watch lets go of the folder when the tab closes
 
 ### S2 - A deleted file stays readable
 
@@ -120,14 +121,14 @@ Proof: run app | PASS  W17 closing the panel leaves the terminal at the same hei
 
 ## Not covered
 
-- W7, and every app row on Windows: the app rows ran on Linux, with bash in place of PowerShell. The Windows VM is off.
-- The open watch on Windows: it holds the folder of the file on screen, and NTFS may refuse to rename a folder above it while the tab is shown. To see on Windows: with `docs\x\plan.md` in the active tab, rename `docs`.
+- The packaged app and a real agent session on Windows: the app rows ran there on a `windows-latest` GitHub runner, on the built app, with PowerShell sessions started by the script.
 - A real agent writing the file: the script writes, renames and deletes it.
 - AC 13 for another session's folder selected: it goes through the same effect as the return to Agents (`FilePanel`'s `show`), not driven on its own.
 - AC 6 `Too large`: the placeholder is the same code path as `Binary file`; the size rule itself is `file-panel` C2 and C9.
 
 ## Behaviour worth knowing
 
+- **Known limit on Windows:** while a file is on screen, a folder above its own folder cannot be renamed (`EPERM`): Windows refuses it for as long as the folder below is watched. Closing the tab, or showing another, lets it go. Seen on the runner: `notes\deep\x.md` shown, `notes` refused; tab closed, renamed. Looking at the file on a timer instead of watching its folder would lift it, but two writes 300 ms apart could be read as one, against AC 2 as approved.
 - A file written without a pause of 250 ms (a log, for example) is read only when the writes pause: AC 2 as written, "read it once, after the last".
 - When the whole folder is deleted or renamed the watch has nothing to stand on: on Linux the tab is struck, on Windows no event says so; a file created there again shows when the tab is shown again, or on `Reload from Disk`.
 - A file that cannot be read (locked by the program writing it) keeps the text on screen and is read once more after 500 ms; `Reload from Disk` shows the error as a toast.
@@ -135,5 +136,5 @@ Proof: run app | PASS  W17 closing the panel leaves the terminal at the same hei
 
 ## Handoff
 
-- **Dispatched:** one code review with fresh eyes over d747cea..372ce0e, 7 findings. Six are fixed after it, each with its check: repeated headings (W4), the reading point on a width change (W4), a renamed folder (W9, Linux), a file that cannot be read (W9), the labels after another session (W15), a change read after the tab was left (W13). The seventh, a folder rename refused on Windows, is under `## Not covered`. No Verifier round ran on this feature.
+- **Dispatched:** one code review with fresh eyes over d747cea..372ce0e, 7 findings. Six are fixed after it, each with its check: repeated headings (W4), the reading point on a width change (W4), a renamed folder (W9, Linux), a file that cannot be read (W9), the labels after another session (W15), a change read after the tab was left (W13). The seventh, a folder rename refused on Windows, was confirmed there and is under `## Behaviour worth knowing`. No Verifier round ran on this feature.
 - **Walked:** -
