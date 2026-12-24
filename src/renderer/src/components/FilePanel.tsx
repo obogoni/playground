@@ -79,9 +79,12 @@ export function FilePanel({
   useEffect(() => {
     if (!focusRequest || focusRequest.folder !== folder) return
     if (!focusPending(focusRequest.seq)) return
-    // The content arrives after the open; the request is spent once it is drawn.
-    if (activeContent !== null) spendFocus(focusRequest.seq)
+    const { seq } = focusRequest
     const frame = requestAnimationFrame(() => {
+      // The content arrives after the open; the request is spent once it is
+      // drawn and focused. A render before the frame runs cancels it, and the
+      // request stays pending for the next one.
+      if (activeContent !== null) spendFocus(seq)
       const body = rootRef.current?.querySelector<HTMLElement>('.file-panel-doc:not([hidden])')
       const scroller = body?.querySelector<HTMLElement>('.markdown-view-scroller')
       const editor = body?.querySelector<HTMLElement>('.monaco-editor textarea')
