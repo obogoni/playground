@@ -25,6 +25,7 @@ import {
   selectionForRightClick
 } from '../lib/terminal-keys'
 import { perfEnabled } from '../lib/perf-probe'
+import { TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from '../lib/terminal-font'
 import { attachGpuRenderer } from '../lib/terminal-gpu'
 import { formatModeLog, isProbeEnabled, PROBE_FLAG_KEY } from '../lib/terminal-modes'
 import '@xterm/xterm/css/xterm.css'
@@ -155,12 +156,8 @@ export function TerminalPane({
 
     const term = new Terminal({
       cursorBlink: true,
-      // Cascadia Mono first, always (INPUT-12): Claude Code's boxed TUI uses
-      // corner glyphs (U+23BE/U+23BF) that JetBrains Mono lacks — the browser
-      // fallback breaks the grid at any pane width (UAT 2026-08-31: broken
-      // maximized, correct narrow; the only variable was the font).
-      fontFamily: "'Cascadia Mono', Consolas, 'JetBrains Mono', monospace",
-      fontSize: 13,
+      fontFamily: TERMINAL_FONT_FAMILY,
+      fontSize: TERMINAL_FONT_SIZE,
       theme: readTheme(),
       // Unicode width/grapheme handling needs the experimental unicode API
       // (UNIC-01..13): without this, term.unicode throws on access and the

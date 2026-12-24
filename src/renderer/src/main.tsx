@@ -12,12 +12,16 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
 import { perfEnabled, startLongTaskLog } from './lib/perf-probe'
+import { terminalFontReady } from './lib/terminal-font'
 
 // Debug-only long-task log (PERF-15); no observer is registered without the flag (PERF-18).
 if (perfEnabled()) startLongTaskLog()
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>
+// A terminal opens with the app, and measures its cells only once (HCS-04).
+void terminalFontReady(document.fonts).then(() =>
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>
+  )
 )
