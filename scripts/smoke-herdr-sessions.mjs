@@ -340,13 +340,16 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
         const rail = () => [...document.querySelectorAll('.session-rail-list [role=option]')]
         for (let i = 0; i < 200 && !rail().length; i++) await wait(50)
         let rows = rail()
-        if (rows.some((r) => r.getAttribute('aria-selected') === 'true') && has()) return true
+        const first = !window.__filled
+        window.__filled = true
+        if (!first && rows.some((r) => r.getAttribute('aria-selected') === 'true') && has()) return true
         // The pane that opens with the app is filled before anyone listens here:
         // leave the view and come back, and it is filled again.
         const view = (name) =>
           [...document.querySelectorAll('header button')].find((b) => b.innerText.trim() === name)
         view('Tree').click()
         await wait(300)
+        window.__ev = window.__ev.filter((e) => e.ch !== 'session:data')
         view('Agents').click()
         await wait(300)
         rows = rail()
