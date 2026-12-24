@@ -44,9 +44,10 @@ export type HookEventListener = (sessionId: string, payload: Record<string, unkn
 export type TaskLinkListener = (sessionId: string, task: SessionTask) => void
 
 export interface ActivityHookServer {
-  /** Bind an ephemeral loopback port; `url` is what the settings file points at,
-   *  `taskUrl` is where an agent links its session to a task (ATSK-01). */
-  start(): Promise<{ url: string; taskUrl: string; port: number }>
+  /** Bind `port` on loopback, or a free one for 0 or none; `url` is what the
+   *  settings file points at, `taskUrl` is where an agent links its session to a
+   *  task (ATSK-01). A port it could not bind rejects, and can be tried again. */
+  start(port?: number): Promise<{ url: string; taskUrl: string; port: number }>
   /** A live session's token. Registered before the agent is spawned. */
   register(token: string, sessionId: string): void
   /** Drop a token — later requests with it are rejected. */
@@ -179,10 +180,13 @@ export function createActivityHookServer(): ActivityHookServer {
   })
 
   return {
-    start() {
+    start(wanted = 0) {
       return new Promise((resolve, reject) => {
+        // A `listen` that failed leaves its callback behind for the next one.
+        httpServer.removeAllListeners('listening')
         httpServer.once('error', reject)
-        httpServer.listen(0, '127.0.0.1', () => {
+        httpServer.listen(wanted, '127.0.0.1', () => {
+          httpServer.off('error', reject)
           const { port } = httpServer.address() as AddressInfo
           const base = `http://127.0.0.1:${port}`
           resolve({ url: `${base}${HOOKS_PATH}`, taskUrl: `${base}${TASK_PATH}`, port })
