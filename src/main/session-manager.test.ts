@@ -11,6 +11,7 @@ import { ConfigStore } from './config-store'
 import { installDiagnostics, NOOP_DIAGNOSTICS } from './diagnostics'
 import type { PtyHandle, PtyPort } from './pty-port'
 import type { SpawnPlan } from './spawn-plan'
+import type { TerminalRecord } from './terminal-record'
 import { ACTIVITY_TOKEN_ENV, TASK_URL_ENV } from './claude-hook-settings'
 import {
   SessionManager,
@@ -607,6 +608,39 @@ describe('SessionManager async spawn window', () => {
     expect(data.at(-1)?.payload).toEqual({ id: running.id, data: 'output while starting' })
     deferred.resolveNext()
     await pending
+  })
+
+  // herdr-core starts the agent before the app has its terminal, so on a slow
+  // machine the first hooks come before `spawn` does.
+  it('keeps the hooks of an agent that is ahead of its own spawn (HCS-10)', async () => {
+    const { manager, port, hooks, emit } = makeManager()
+    const deferred = deferSpawns(port)
+    const pending = manager.spawn('Claude', CWD, undefined, undefined, 'do it')
+    const { sessionId } = hooks.registered[0]
+    const said = { session_id: 'c1', transcript_path: '/t' }
+    manager.handleHookEvent(sessionId, { hook_event_name: 'SessionStart', ...said })
+    manager.handleHookEvent(sessionId, { hook_event_name: 'UserPromptSubmit', ...said })
+    const records: TerminalRecord[] = []
+    deferred.resolveNext().setRecord = (record) => records.push(record)
+    const view = await pending
+
+    expect(records.at(-1)).toMatchObject({ claudeSessionId: 'c1', transcriptPath: '/t' })
+    expect(view).toMatchObject({ activity: { state: 'working' }, forkable: true })
+    expect(emit.events.map((e) => e.channel)).toContain('session:activity')
+  })
+
+  it('drops the hooks of a spawn that failed', async () => {
+    const { manager, port, hooks } = makeManager()
+    const view = await manager.spawn('Claude', CWD)
+    port.handles[0].emitExit(0)
+    const spawn = port.spawn
+    port.spawn = () => Promise.reject(new Error('no'))
+    const failed = manager.respawn(view.id)
+    manager.handleHookEvent(hooks.registered[1].sessionId, { hook_event_name: 'UserPromptSubmit' })
+    await expect(failed).rejects.toThrow('no')
+    port.spawn = spawn
+
+    expect(await manager.respawn(view.id)).not.toHaveProperty('activity')
   })
 
   it('a second respawn while the first is still starting creates no second PTY (PTYH-28)', async () => {

@@ -10,7 +10,7 @@
 | --- | --- | --- | --- |
 | `npm run typecheck` | passes | passes | passes |
 | `npm run lint` | 0 errors | 0 errors, 17 warnings | 0 errors, the same 17 warnings |
-| `npm test` | passes | 3316 tests, 22 fail | 3155 tests, 51 fail |
+| `npm test` | passes | 3318 tests, 22 fail | 3155 tests, 51 fail |
 
 All 22 failures on Linux are among the 51 that already fail on `main` there; 29 of them now pass, because of HCS-35. The 22 use Windows commands, paths or limits (`cmd`, `pwsh`, `C:\`, junctions, `core.longpaths`).
 
@@ -21,6 +21,7 @@ All 22 failures on Linux are among the 51 that already fail on `main` there; 29 
 | Scenario | Linux | Windows |
 | --- | --- | --- |
 | `crash`: the app killed with 4 sessions, 10 s closed, open again; config.json loses a session | 23/23, also with the run past the first 60 s | 23/23 |
+| `early`: hooks sent before the app has the terminal, then a crash (design D17) | 5/5 | not run |
 | `reopen`: the sizes the agent is told, and a web font that takes 1.5 s | 7/7 | 7/7 |
 | `signal`: `SIGTERM` | 7/7 | does not apply |
 | `logoff`: the messages Windows sends a window at logoff | does not apply | 6/6 |
@@ -88,6 +89,7 @@ Both were reproduced on the cloud machine, the first with Claude Code itself aga
 
 - Claude Code itself repeats part of its history when its size does change, with the app open as well. It still happens on reopening in a window of another size.
 - A core that a build without D15 started keeps hc's default size until a Quit ends it.
+- If the app dies before the agent has sent any hook, the session comes back with no state until its next one: nothing has said yet where its transcript is.
 
 - On a Linux desktop, a logout that cuts the display connection ends the app like a crash. If the system lets the user's processes live after logout (systemd's default), the sessions go on and are back in the rail at the next login.
 - Stop and Quit also end programs an agent opened, such as a browser (design D6).

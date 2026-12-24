@@ -8,7 +8,7 @@
  *      xvfb-run -a node scripts/smoke-herdr-sessions.mjs [scenario...]
  *      node scripts/smoke-herdr-sessions.mjs [scenario...]                on Windows
  * Scenarios (all of them without arguments, one after the other):
- *      crash reopen quit profiles fallback port core lost switch refused
+ *      crash early reopen quit profiles fallback port core lost switch refused
  *      signal (Linux only)  logoff (Windows only)  update updatequit (SMOKE_UPDATE)
  * Env: SMOKE_EXE=<packaged app> runs that instead of the dev build;
  *      SMOKE_OLD_HC=<dir with herdr-core and hc.json> is needed by `switch`;
@@ -667,7 +667,7 @@ const SCENARIOS = {
     const lastEnd = Math.max(0, ...mine.map((p) => Date.parse(p.end)))
     check(
       'the hours stop with the app: the closed time is not counted (HCS-13)',
-      lastEnd <= killedAt && mine.length === (process.env.SMOKE_HOURS ? 1 : 0),
+      lastEnd <= killedAt && (process.env.SMOKE_HOURS ? mine.length === 1 : mine.length <= 1), // a slow run saves too
       mine.length
         ? `they end ${((killedAt - lastEnd) / 1000).toFixed(1)} s before the kill`
         : 'closed before the first 60 s were saved'
@@ -734,6 +734,45 @@ const SCENARIOS = {
     check(
       'and it is back in the rail',
       (await app.one(a.view.id))?.status === 'running' && agentsOf(place).length === 1
+    )
+    return app
+  },
+
+  /** A slow machine: the agent reports before the app has its terminal, then the app dies. */
+  async early(place) {
+    let app = await launch(place)
+    const main = await app.main()
+    await main.evaluate(`(() => {
+      const { Socket } = process.getBuiltinModule('net')
+      const { write } = Socket.prototype
+      Socket.prototype.write = function (data, ...rest) {
+        if (!String(data).includes('terminal.attach')) return write.call(this, data, ...rest)
+        setTimeout(() => write.call(this, data, ...rest), 3000)
+        return true
+      }
+    })()`)
+    main.close()
+    let there = false
+    const starting = app
+      .invoke('sessions:spawn', { agentName: 'Claude', cwd: place.repo })
+      .finally(() => (there = true))
+    const agent = await until(() => agentsOf(place)[0], 15_000)
+    await until(() => hooksOf(place, agent.pid).length > 0)
+    check(
+      'the agent reports before the app has its terminal',
+      !there && hooksOf(place, agent.pid).join() === 'SessionStart 204'
+    )
+    const { id } = await starting
+    await sleep(200)
+    await crash(app)
+    order(place, agent.pid, 'end')
+    await sleep(1000)
+    app = await launch(place)
+    const back = await app.one(id)
+    check(
+      'and it comes back with its state all the same (HCS-10)',
+      back.activity?.state === 'waiting' && back.forkable === true,
+      `${back.status}, ${JSON.stringify(back.activity ?? null)}`
     )
     return app
   },
