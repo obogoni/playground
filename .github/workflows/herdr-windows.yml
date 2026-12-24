@@ -24,7 +24,7 @@ jobs:
       matrix:
         scenarios:
           - fallback quit crash profiles
-          - port core lost switch logoff
+          - port core lost switch refused logoff
           - update
           - updatequit
     steps:

@@ -8,7 +8,7 @@
  *      xvfb-run -a node scripts/smoke-herdr-sessions.mjs [scenario...]
  *      node scripts/smoke-herdr-sessions.mjs [scenario...]                on Windows
  * Scenarios (all of them without arguments, one after the other):
- *      crash quit profiles fallback port core lost switch
+ *      crash quit profiles fallback port core lost switch refused
  *      signal (Linux only)  logoff (Windows only)  update updatequit (SMOKE_UPDATE)
  * Env: SMOKE_EXE=<packaged app> runs that instead of the dev build;
  *      SMOKE_OLD_HC=<dir with herdr-core and hc.json> is needed by `switch`;
@@ -336,10 +336,13 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
         const id = ${JSON.stringify(id)}
         const wait = (ms) => new Promise((r) => setTimeout(r, ms))
         const has = () => window.__ev.some((e) => e.ch === 'session:data' && e.p.id === id)
-        const rows = [...document.querySelectorAll('.session-rail-list [role=option]')]
+        const rail = () => [...document.querySelectorAll('.session-rail-list [role=option]')]
+        for (let i = 0; i < 200 && !rail().length; i++) await wait(50)
+        let rows = rail()
         if (rows.some((r) => r.getAttribute('aria-selected') === 'true') && has()) return true
         // A pane can take long to lay out on a busy machine, hence the second, slower round.
         for (const tries of [20, 100]) {
+          rows = rail()
           for (const row of rows) {
             window.__ev = window.__ev.filter((e) => e.ch !== 'session:data')
             row.click()
@@ -914,6 +917,50 @@ const SCENARIOS = {
       (await until(async () => (await app.shown(a.view.id)).includes('typed hello'))) &&
         complete(await app.shown(a.view.id), 102) === null
     )
+    return app
+  },
+
+  /**
+   * A switch that fails (HCS-24): the build that says it is newer is an older
+   * one, which `hc update` refuses.
+   */
+  async refused(place) {
+    const old = process.env.SMOKE_OLD_HC
+    if (!old) return void console.log('    skipped: SMOKE_OLD_HC is not set')
+    const wrong = join(place.home, 'wrong-hc')
+    cpSync(old, wrong, { recursive: true })
+    writeFileSync(join(wrong, 'hc.json'), JSON.stringify({ version: '99.0.0' }))
+    let app = await launch(place)
+    const a = await startClaude(place, app)
+    await app.open(a.view.id)
+    await app.type(a.view.id, 'burst 100')
+    await until(() => written(place, a.agent.pid) >= 101)
+    const [before] = core(place)
+    await crash(app)
+    app = await launch(place, { PLAYGROUND_HC_DIR: wrong })
+    const status = (await app.one(a.view.id))?.status
+    const failed = /could not switch.*/.exec(app.output())?.[0]
+    check(
+      'the switch fails and the log says it (HCS-24)',
+      /older than this/.test(failed ?? ''),
+      failed
+    )
+    check(
+      'the core that was running stays, alone, with its session',
+      core(place).length === 1 &&
+        core(place)[0].pid === before.pid &&
+        status === 'running' &&
+        alive(a.agent.pid)
+    )
+    await app.open(a.view.id)
+    await app.type(a.view.id, 'hello')
+    check(
+      'and answering, with its earlier lines',
+      (await until(async () => (await app.shown(a.view.id)).includes('typed hello'))) &&
+        complete(await app.shown(a.view.id), 102) === null
+    )
+    const b = await startClaude(place, app, place.worktree)
+    check('a new session starts in it too', alive(b.agent.pid) && core(place).length === 1)
     return app
   }
 }
