@@ -90,7 +90,7 @@ export interface IpcContract {
   'panel:read': { req: { path: string }; res: FileContent }
   /** Opens Explorer with the file selected (the panel tab's "Reveal in File Explorer"). */
   'panel:reveal': { req: { path: string }; res: LaunchResult }
-  /** Watches the file of the panel's active tab, one at a time; `null` stops (file-panel-watch door 1). */
+  /** Follows the file of the panel's active tab, one at a time; `null` stops (file-panel-watch door 1). */
   'panel:watch': { req: { path: string | null }; res: void }
   /** git worktree add at the flat-sibling path; failures are returned, never thrown. */
   'worktrees:create': {

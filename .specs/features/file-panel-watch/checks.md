@@ -13,22 +13,23 @@ The checks are numbered `W1..W17`, one per criterion of the plan, because `scrip
 
 ### S1 - The active tab follows the disk
 
-**W1** - A write, and a temporary file renamed over the watched one, each show the new text within 1 s, in the same tab and view, with no flash and no toast; the watch is on the file's folder, not recursive (AC 1, door 1)
-Proof: run unit | ✓ W1 watches the folder of the file, not recursively, and emits one change
-Proof: run unit | ✓ W1 keeps the separator of a file in a drive root
-Proof: run unit | ✓ W1 W9 W10 follows a write, a rename over the file, a delete and a return
+**W1** - A write, and a temporary file renamed over the watched one, each show the new text within 1 s, in the same tab and view, with no flash and no toast (AC 1, door 1)
+Proof: run unit | ✓ W1 tells of a new version once, within a second
+Proof: run unit | ✓ W1 has looked at the file when the selection answers
+Proof: run unit | ✓ W1 tells apart a file replaced by one of the same size and time
+Proof: run unit | ✓ W1 W9 W10 follows a write, a rename over the file, a renamed folder and its return
 Proof: run unit | ✓ W1 puts the new text in the same tab and view, with no flash
 Proof: run unit | ✓ W1 gives the same panel back when nothing changed
 Proof: run app | PASS  W1 a rename over the file shows its new text within 1 s
 Proof: run app | PASS  W1 the update has no flash, no toast and no second tab
 
-**W2** - 5 writes 50 ms apart → 1 read, after the last; 2 writes 300 ms apart → 2 reads (AC 2)
-Proof: run unit | ✓ W2 reads five writes 50 ms apart once, after the last
-Proof: run unit | ✓ W2 reads two writes 300 ms apart twice
+**W2** - 5 writes 50 ms apart → 1 read, after the last; 2 writes 1 s apart → 2 reads (AC 2 as AD-075 changed it)
+Proof: run unit | ✓ W2 reads five writes 50 ms apart once, after the last, wherever a look falls
+Proof: run unit | ✓ W2 reads two writes a second apart twice
 Proof: run app | PASS  W2 five writes 50 ms apart are read once
 
-**W3** - `plan.md` watched: `plan.md.tmp` written → no read; `PLAN.MD` written → a read (AC 3)
-Proof: run unit | ✓ W3 ignores another file of the folder and matches the name in any case
+**W3** - `plan.md` watched: `plan.md.tmp` written → no read (AC 3)
+Proof: run unit | ✓ W3 looks at no other file
 Proof: run app | PASS  W3 a write to another file of the folder reads nothing
 
 **W4** - In `Preview` the block at the top stays at the top when text is added above it; a block that is gone keeps the scroll offset; a shorter document shows its end; a heading, a paragraph, a table, a code block and a diagram are each found again; what did not change is not drawn again (AC 4)
@@ -56,30 +57,31 @@ Proof: run app | PASS  W5 a version with fewer lines shows its last ones
 Proof: run unit | ✓ W6 shows a placeholder when the file stops being text, and the text when it is back
 Proof: run app | PASS  W6 a file that turns binary shows the placeholder, and the document when it is text again
 
-**W7** - A tab opened through an 8.3 short name is watched by its long path, updates arrive and the main process stays up (AC 7)
+**W7** - A tab opened through an 8.3 short name is followed by its long path, updates arrive and the main process stays up (AC 7)
 Proof: run app on Windows | PASS  W7 a file opened by its 8.3 short name is followed by its long one
 
 **W8** - One file is watched at most: the watch moves with the active tab and stops when the last tab closes or Agents is left; a tab that is not shown is not read (AC 8)
-Proof: run unit | ✓ W8 watches at most one file: the last request wins and null stops
-Proof: run unit | ✓ W8 drops an answer that arrives after the watch moved on
+Proof: run unit | ✓ W8 follows at most one file: the last request wins and null stops
+Proof: run unit | ✓ W8 drops an answer that arrives after it moved on
 Proof: run unit | ✓ W8 watches the active tab, and nothing when the panel closed
 Proof: run app | PASS  W8 the watch moves to the new active tab
 Proof: run app | PASS  W8 a tab that is not shown is not read
 Proof: run app | PASS  W8 leaving Agents stops the watch
 Proof: run app | PASS  W8 closing the last tab stops the watch
-Proof: run app | PASS  W8 the watch lets go of the folder when the tab closes
 
 ### S2 - A deleted file stays readable
 
 **W9** - A deleted file strikes its tab's name within 1 s and keeps the text at the same reading point (AC 9)
 Proof: run unit | ✓ W9 says a deleted file does not exist, and that it does when it is back
 Proof: run unit | ✓ W9 strikes a missing file and keeps its last content
-Proof: run unit | ✓ W9 looks at the file when its folder is the one that was renamed
+Proof: run unit | ✓ W9 takes a file away for a moment for a rewrite, not for a deletion
 Proof: run unit | ✓ W9 keeps the last content of a file that cannot be read
+Proof: run app | PASS  W9 a folder above the file on screen can be renamed, and the tab is struck
 Proof: run app | PASS  W9 a deleted file strikes its tab within 1 s and keeps the text and the reading point
 
 **W10** - A file back at the path lifts the strike and shows its content within 1 s, the same text included (AC 10)
 Proof: run unit | ✓ W10 lifts the strike when the file is back, the same text included
+Proof: run app | PASS  W10 the folder back in its place lifts the strike
 Proof: run app | PASS  W10 a file that is back lifts the strike and shows its content within 1 s
 
 **W11** - `Reload from Disk` on a struck tab keeps the text and the strike; the toast reads `<path> no longer exists` (AC 11)
@@ -128,13 +130,13 @@ Proof: run app | PASS  W17 closing the panel leaves the terminal at the same hei
 
 ## Behaviour worth knowing
 
-- **Known limit on Windows:** while a file is on screen, a folder above its own folder cannot be renamed (`EPERM`): Windows refuses it for as long as the folder below is watched. Closing the tab, or showing another, lets it go. Seen on the runner: `notes\deep\x.md` shown, `notes` refused; tab closed, renamed. Looking at the file on a timer instead of watching its folder would lift it, but two writes 300 ms apart could be read as one, against AC 2 as approved.
-- A file written without a pause of 250 ms (a log, for example) is read only when the writes pause: AC 2 as written, "read it once, after the last".
-- When the whole folder is deleted or renamed the watch has nothing to stand on: on Linux the tab is struck, on Windows no event says so; a file created there again shows when the tab is shown again, or on `Reload from Disk`.
+- A file written without a pause of 250 ms (a log, for example) is read only when the writes pause: AC 2, "read it once, after the last".
+- Two writes between two looks (500 ms) are one read, of the last one.
 - A file that cannot be read (locked by the program writing it) keeps the text on screen and is read once more after 500 ms; `Reload from Disk` shows the error as a toast.
 - `MarkdownView` is shared: a rendered `.md` in the Files direction now keeps its reading point too when its text changes.
 
 ## Handoff
 
-- **Dispatched:** one code review with fresh eyes over d747cea..372ce0e, 7 findings. Six are fixed after it, each with its check: repeated headings (W4), the reading point on a width change (W4), a renamed folder (W9, Linux), a file that cannot be read (W9), the labels after another session (W15), a change read after the tab was left (W13). The seventh, a folder rename refused on Windows, was confirmed there and is under `## Behaviour worth knowing`. No Verifier round ran on this feature.
+- **Dispatched:** one code review with fresh eyes over d747cea..372ce0e, 7 findings. Six are fixed after it, each with its check: repeated headings (W4), the reading point on a width change (W4), a renamed folder (W9), a file that cannot be read (W9), the labels after another session (W15), a change read after the tab was left (W13). The seventh, a folder rename refused on Windows, was confirmed there and fixed by AD-075: the panel looks at the file instead of watching its folder. No Verifier round ran on this feature.
+- **Settled mid-build:** 2026-12-24 - the file is looked at every half second instead of its folder being watched, at the price of AC 2's 300 ms example - user: "Trocar"
 - **Walked:** -

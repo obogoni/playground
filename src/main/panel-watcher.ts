@@ -1,65 +1,73 @@
+import { stat } from 'node:fs/promises'
 import type { PanelChanged } from '../shared/panel'
-import { BATCH_MS, type Scheduler, type WatchHandle, type WatchPort } from './file-watcher'
+import { BATCH_MS, type Scheduler } from './file-watcher'
+
+/** How often the file on screen is looked at. */
+export const POLL_MS = 500
 
 export interface PanelWatcherDeps {
-  watch: WatchPort
   schedule: Scheduler
-  /** Whether a file, not a folder, is at the path now. */
-  exists: (path: string) => Promise<boolean>
+  /** What tells one version of the file at the path from another; null when no file is there. */
+  look: (path: string) => Promise<string | null>
   emit: (event: PanelChanged) => void
 }
 
 /**
- * Watches the one file the panel shows (file-panel-watch AC 1..3, 7, 8).
+ * Follows the one file the panel shows (file-panel-watch AC 1..3, 7, 8).
  *
- * The file's folder is watched, not the file: agents write a temporary file and
- * rename it over the old one, which would orphan a watch on the file itself.
- * Events are filtered by the file's name, case-insensitively, and an event the
- * platform did not name counts, as does one that names the folder itself: it was
- * renamed or deleted, and the file with it (Linux says so, Windows does not).
- * They wait for `BATCH_MS` of quiet, so a burst of
- * writes is read once, after the last (AC 2); then the file is looked at and one
- * event leaves.
+ * The file is looked at on a timer rather than watched (AD-075): on Windows a
+ * watch holds the file's folder open, and no folder above it can be renamed
+ * while it does. A new version counts once two looks `BATCH_MS` apart agree on
+ * it, so a burst of writes is read once, after the last (AC 2), and a file
+ * replaced in two steps is never taken for a deleted one.
  */
 export class PanelWatcher {
   private readonly deps: PanelWatcherDeps
-  private handle: WatchHandle | null = null
-  private cancelBatch: (() => void) | null = null
-  /** Bumped on every selection, so an answer that outlives its watch is dropped. */
+  private cancel: (() => void) | null = null
+  /** Bumped on every selection, so an answer that outlives it is dropped. */
   private generation = 0
 
   constructor(deps: PanelWatcherDeps) {
     this.deps = deps
   }
 
-  /** Watches this file and nothing else; `null` stops watching. The last request wins. */
-  select(path: string | null): void {
-    this.generation++
-    this.handle?.close()
-    this.handle = null
-    this.cancelBatch?.()
-    this.cancelBatch = null
+  /**
+   * Follows this file and nothing else; `null` stops. The last request wins.
+   * Resolves once the file was looked at: what is written later is noticed.
+   */
+  async select(path: string | null): Promise<void> {
+    const generation = ++this.generation
+    this.cancel?.()
+    this.cancel = null
     if (path === null) return
-    const cut = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')) + 1
-    // With its separator: `C:` alone would name the drive's current folder.
-    const folder = path.slice(0, cut)
-    const name = path.slice(cut).toLowerCase()
-    const folderName = folder.split(/[\\/]/).at(-2)?.toLowerCase()
+    const first = await this.look(path)
+    if (generation === this.generation) this.lookIn(POLL_MS, path, first, first)
+  }
+
+  /** `told` is the version the panel knows about; `last` is what the last look saw. */
+  private lookIn(ms: number, path: string, told: string | null, last: string | null): void {
     const generation = this.generation
-    this.handle = this.deps.watch(folder, { recursive: false }, (changed) => {
-      if (generation !== this.generation) return
-      const named = changed.toLowerCase()
-      if (named !== '' && named !== name && named !== folderName) return
-      this.cancelBatch?.()
-      this.cancelBatch = this.deps.schedule.after(BATCH_MS, () => {
-        this.cancelBatch = null
-        void this.settle(path, generation)
+    this.cancel = this.deps.schedule.after(ms, () => {
+      this.cancel = null
+      void this.look(path).then((now) => {
+        if (generation !== this.generation) return
+        if (now !== last) {
+          this.lookIn(BATCH_MS, path, told, now)
+          return
+        }
+        if (now !== told) this.deps.emit({ path, exists: now !== null })
+        this.lookIn(POLL_MS, path, now, now)
       })
     })
   }
 
-  private async settle(path: string, generation: number): Promise<void> {
-    const exists = await this.deps.exists(path).catch(() => false)
-    if (generation === this.generation) this.deps.emit({ path, exists })
+  private look(path: string): Promise<string | null> {
+    return this.deps.look(path).catch(() => null)
   }
+}
+
+/** The real `look`: a file that is written or replaced gets another time, size or id. */
+export async function fileVersion(path: string): Promise<string | null> {
+  const info = await stat(path, { bigint: true })
+  return info.isFile() ? `${info.mtimeNs} ${info.size} ${info.ino}` : null
 }

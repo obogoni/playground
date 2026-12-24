@@ -4,6 +4,7 @@
 > the open questions is settled while building.
 
 **Approved**: 2026-12-23 - user: "Aprovo o plano"
+**Changed**: 2026-12-24 - the file is looked at every half second instead of its folder being watched, which changes AC 2 (AD-075) - user: "Trocar"
 
 ## Problem
 
@@ -13,10 +14,10 @@ When this ships, the active tab follows the disk on its own, at the same reading
 
 ## Shape
 
-This reuses `watchPort`, the long-form `fs.watch` seam the Files direction uses (`src/main/watch-port.ts`), with `FileWatcher`'s `Scheduler` and `BATCH_MS` batching, plus `panel:read`, `use-file-panels`, `FilePanel`, `MarkdownView` and `CodeViewer` from `file-panel`; `files:watch` and the Files direction do not change. The rules that change what a user sees - which events belong to the watched file, the batching, the tab's `deleted` mark, where the reading point lands after new content, the header's fit and the width bounds - run as pure functions in `src/main` and `src/renderer/src/lib`, where vitest reaches them; the components stay thin, as `.specs/codebase/TESTING.md` sets.
+This reuses `FileWatcher`'s `Scheduler` and `BATCH_MS`, plus `panel:read`, `use-file-panels`, `FilePanel`, `MarkdownView` and `CodeViewer` from `file-panel`; `files:watch` and the Files direction do not change. The rules that change what a user sees - when a new version of the file counts, the tab's `deleted` mark, where the reading point lands after new content, the header's fit and the width bounds - run as pure functions in `src/main` and `src/renderer/src/lib`, where vitest reaches them; the components stay thin, as `.specs/codebase/TESTING.md` sets.
 
 1. the shown panel's active tab changes, the panel closes, or the Agents direction is left -> `use-file-panels` (exists) sends `panel:watch` (door 1) with the tab's real path, or `null`
-2. `panel:watch` -> `PanelWatcher` (new, main) - closes the previous watch, then watches the file's folder through `watchPort` (exists), not recursively; keeps only events whose name is the file's (case-insensitive), batches them for `BATCH_MS`, stats the file and emits `panel:changed` (door 1) `{ path, exists }`
+2. `panel:watch` -> `PanelWatcher` (new, main) - leaves the previous file and looks at this one (time, size and id) every 500 ms; when a look finds another version, looks again every `BATCH_MS` until two looks agree, and emits `panel:changed` (door 1) `{ path, exists }`
 3. `panel:changed` -> `use-file-panels` (exists) - `exists` reads the file again through `panel:read` (exists); not `exists` marks the tab `deleted` and keeps its last content
 4. a tab is shown again (made active, or its folder's panel shown) -> `use-file-panels` (exists) reads it through `panel:read`; a `missing` answer marks it `deleted` instead of replacing its content
 5. `FilePanel` (exists) - draws the struck-through name; `MarkdownView` and `CodeViewer` (exist) keep the reading point across the new content
@@ -27,13 +28,13 @@ This reuses `watchPort`, the long-form `fs.watch` seam the Files direction uses 
 sequenceDiagram
     participant P as use-file-panels (exists)
     participant W as PanelWatcher (new)
-    participant F as watchPort (exists)
+    participant F as the file's stat
     participant R as panel:read (exists)
     participant V as FilePanel / MarkdownView / CodeViewer (exist)
     participant A as AgentsView / panelWidthFor (exist)
     P->>W: 1. panel:watch { path } or null
-    W->>F: 2. watch the file's folder, not recursive
-    F-->>W: 2. events, filtered by name, batched 250 ms
+    W->>F: 2. look every 500 ms
+    F-->>W: 2. another version, the same 250 ms later
     W-->>P: 2. panel:changed { path, exists }
     P->>R: 3. exists - read again
     R-->>P: 3. FileContent
@@ -79,8 +80,8 @@ stateDiagram-v2
 
 None - nothing consumed outside the app. One IPC channel and one event are added, each with one caller in this repo, and none rejects:
 
-- `panel:watch` `{ path }` (a tab's real path) or `{ path: null }` → `void` - the file panel; a path that cannot be watched watches nothing, as `watchPort` does today
-- event `panel:changed` `{ path, exists }` - sent to the window that asked, at most once per `BATCH_MS` batch
+- `panel:watch` `{ path }` (a tab's real path) or `{ path: null }` → `void` - the file panel; a path that cannot be looked at counts as gone
+- event `panel:changed` `{ path, exists }` - sent to the window that asked, at most once per 500 ms look
 
 ## Landing
 
@@ -101,15 +102,15 @@ Mauro reads a file while the agent rewrites it, and the tab shows the new versio
 1. WHEN the file of the active tab of the shown panel is written on disk THEN the tab SHALL show its new content within 1 s of the last write, in the same tab and view, with no flash and no toast
    - the agent saves `plan.md` once → new text within 1 s; the agent writes a temporary file and renames it over `plan.md` → new text within 1 s
 2. WHEN several writes to the watched file land less than 250 ms apart THEN the system SHALL read it once, after the last
-   - 5 writes 50 ms apart → 1 read; 2 writes 300 ms apart → 2 reads
+   - 5 writes 50 ms apart → 1 read; 2 writes 1 s apart → 2 reads; 2 writes 300 ms apart → 1 or 2 reads, the last one always read (AD-075)
 3. IF a write in the same folder names another file THEN the system SHALL not read the watched one
-   - `plan.md` watched, `plan.md.tmp` written → no read; `PLAN.MD` written → a read (case-insensitive)
+   - `plan.md` watched, `plan.md.tmp` written → no read; the file is looked at by its path, so the disk decides the case
 4. WHEN new content arrives in `Preview` THEN the block that was at the top of the document's view (heading, paragraph, list, table, code block or diagram) SHALL stay at the top; IF that block is gone THEN the scroll offset SHALL stay as it was, capped at the new end
    - scrolled to `## Findings`, a paragraph added above it → `## Findings` still at the top; scrolled to a paragraph the new version removed → same offset; the new version is shorter than the offset → the end of the document
 5. WHEN new content arrives in `Source` or in a code tab THEN the first visible line number SHALL stay the same, capped at the new line count
    - top line 120, 10 lines added at the end → top line 120; top line 120, the file now has 80 lines → the last lines in view
 6. IF the file becomes binary or larger than 1 MB THEN the tab SHALL show the existing placeholder (`Binary file`, `Too large`) with its size, and IF it becomes text again THEN it SHALL show the document
-7. WHEN the tab was opened through an 8.3 short name (`C:\Users\MAUROP~1\x.md`) THEN the watch SHALL use the long form, updates SHALL arrive, and the main process SHALL stay up (design D3)
+7. WHEN the tab was opened through an 8.3 short name (`C:\Users\MAUROP~1\x.md`) THEN updates SHALL arrive, and the main process SHALL stay up (design D3)
 8. WHEN the active tab changes, another session's folder is shown, the last tab closes, or the Agents direction is left THEN the system SHALL move the watch to the new active tab or stop it, so that at most one file is watched at any time
 
 ### S2: A deleted file stays readable (P1)
@@ -162,8 +163,8 @@ With the panel open, the header above the terminal keeps its height and the term
 | The narrow session header | fixed in this slice: one line, title and folder cut first, then icon-only buttons, terminal minimum 420 px | owner: "Sim, nesta fatia (Recomendado)", "Botões viram ícones (Recomendado)", "Mínimo do terminal 420 px (Recomendado)" (AD-071) | y |
 | Only the active tab of the shown panel is watched | inactive tabs are read again when shown | design `FilePanelWatch`: "uma aba não ativa muda - é relida quando volta a aparecer" | y |
 | Where it is used and verified | Windows; built and unit-tested here, walked in the Windows VM on `127.0.0.1:2222` | as `file-panel`; owner: "No Windows (Recomendado)" | y |
-| What is watched | the file's folder, not recursively, events filtered by the file's name | design default: a write that replaces the file (temporary file, then rename) would orphan a watch on the file itself | n |
-| Batching | `BATCH_MS` (250 ms), as the Files direction | inside the 1 s bound; one read for an agent's burst of writes | n |
+| What is watched | the file itself, looked at every 500 ms (AD-075); before, its folder through `fs.watch` | on Windows a watched folder keeps every folder above it from being renamed (`EPERM`), which stops the agent; owner: "Trocar" | y |
+| Batching | two looks `BATCH_MS` (250 ms) apart that agree | inside the 1 s bound; one read for an agent's burst of writes | n |
 | Where the strike shows | the tab's name only; the path line and the tooltip keep the real path | the tab is what Mauro scans; the path line stays copyable | n |
 | The Agents direction is left | the watch stops; the active tab is read again on return (AC 13) | nothing watched that nobody sees | n |
 | The `Stop` icon | the square the session row's stop button draws | the header's other buttons already carry icons; the row's square is the app's stop mark | n |

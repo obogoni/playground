@@ -318,23 +318,33 @@ try {
   await panelWhen((p) => p?.active === 'x.md' && p.text.includes('Deep'))
   await sleep(200)
   const held = (await asked()).watching
-  const rename = () => {
+  const rename = (from, to) => {
     try {
-      renameSync(at('notes'), at('notes-old'))
+      renameSync(at(from), at(to))
       return 'renamed'
     } catch (err) {
       return err.code
     }
   }
-  // Windows refuses while the folder below is watched: a known limit (checks.md).
-  const whileShown = rename()
-  await closeAll()
-  const closed = whileShown === 'renamed' ? whileShown : rename()
+  // Windows refuses this for a folder something below it is watched in (AD-075).
+  const away = rename('notes', 'notes-old')
+  seen = await panelWhen((p) => p.struck.length > 0, 3000)
   check(
-    'W8 the watch lets go of the folder when the tab closes',
-    held === at('notes/deep/x.md') && closed === 'renamed',
-    `renaming a folder above it: ${whileShown} while shown, ${closed} once closed`
+    'W9 a folder above the file on screen can be renamed, and the tab is struck',
+    held === at('notes/deep/x.md') &&
+      away === 'renamed' &&
+      seen.struck.length === 1 &&
+      seen.text.includes('Deep'),
+    `${away}, struck: ${seen.struck.join()}`
   )
+  const returned = rename('notes-old', 'notes')
+  seen = await panelWhen((p) => p.struck.length === 0, 3000)
+  check(
+    'W10 the folder back in its place lifts the strike',
+    returned === 'renamed' && seen.struck.length === 0,
+    returned
+  )
+  await closeAll()
 
   await clickRow(ROW.plan)
   seen = await panelWhen((p) => p?.text.includes('After 60'))
@@ -524,7 +534,7 @@ try {
     await sleep(50)
   }
   seen = await panelWhen((p) => p.text.includes('burst 4'), 3000)
-  await sleep(500)
+  await sleep(1000)
   check(
     'W2 five writes 50 ms apart are read once',
     (await asked()).reads === reads + 1 && seen.text.includes('burst 4'),
@@ -533,7 +543,7 @@ try {
   reads = (await asked()).reads
   write('docs/plan.md.tmp', 'x')
   write('docs/other.md', FILES['docs/other.md'])
-  await sleep(600)
+  await sleep(1000)
   check('W3 a write to another file of the folder reads nothing', (await asked()).reads === reads)
 
   await scrollTo(FINDINGS)
@@ -605,7 +615,7 @@ try {
   check('W8 the watch moves to the new active tab', (await asked()).watching.endsWith('a.ts'))
   reads = (await asked()).reads
   write('docs/plan.md', withNew)
-  await sleep(600)
+  await sleep(1000)
   check('W8 a tab that is not shown is not read', (await asked()).reads === reads)
   await tab('plan.md')
   seen = await panelWhen((p) => p.active === 'plan.md' && p.text.includes('Added above'))
@@ -667,7 +677,7 @@ try {
   await sleep(300)
   const code = await panel()
   write('src/a.ts', FILES['src/a.ts'] + lines(10, '// added').join('\n') + '\n')
-  await sleep(700)
+  await sleep(1000)
   seen = await panel()
   check(
     'W5 the first line in view stays when lines are added at the end',
