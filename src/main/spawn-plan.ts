@@ -11,6 +11,15 @@
 
 export type Shell = 'pwsh' | 'cmd'
 
+/** The user's own shell on Linux and macOS (HCS-33), by the path it runs from. */
+export interface UnixShell {
+  kind: 'posix' | 'fish'
+  path: string
+}
+
+/** What a session's command line is hosted in. */
+export type HostShell = Shell | UnixShell
+
 export interface AgentDef {
   name: string
   /** The agent executable as you'd type it in a shell (e.g. `claude`). */
@@ -62,12 +71,62 @@ function quoteCmd(token: string): string {
   return `"${token.replace(/"/g, '""')}"`
 }
 
+const UNIX_SAFE = /^[\w@%+=:,./-]+$/
+
+/** Single quotes keep a token literal in every Unix shell; fish still reads `\` inside them. */
+function quoteUnix(tokens: string[], shell: UnixShell): string {
+  const quote = (token: string, i: number): string => {
+    // A leading `NAME=value` would be read as an assignment, not as the command.
+    if (UNIX_SAFE.test(token) && !(i === 0 && token.includes('='))) return token
+    const literal = shell.kind === 'fish' ? token.replaceAll('\\', '\\\\') : token
+    return `'${literal.replaceAll("'", "'\\''")}'`
+  }
+  return tokens.map(quote).join(' ')
+}
+
+/**
+ * The user's shell runs the line with its interactive files, so aliases and the
+ * PATH set in `.bashrc` or `.zshrc` are there, and `sh` puts a fresh prompt of
+ * the same shell in its place when it ends, by itself or by Ctrl+C (HCS-33).
+ * The line reaches it as an argument, so no quoting layer touches it. The last
+ * `:` keeps bash from replacing itself with the command, which would leave the
+ * terminal without a foreground process group for the prompt that follows. The
+ * trap keeps `sh` itself alive when Ctrl+C reaches it too, as it does under fish.
+ */
+const UNIX_HOST = 'trap : INT; "$0" -i -c "$1\n:"; exec "$0" -i'
+
+function unixPlan(shell: UnixShell, line: string, cwd: string): SpawnPlan {
+  return { file: '/bin/sh', args: ['-c', UNIX_HOST, shell.path, line], cwd, autoCommand: line }
+}
+
+const POSIX_SHELLS = ['bash', 'zsh', 'ksh', 'dash', 'sh']
+
+/**
+ * The shell sessions are hosted in: the one chosen in Settings on Windows, the
+ * user's login shell elsewhere. A login shell this app cannot write a line for
+ * is answered with bash.
+ */
+export function hostShell(
+  platform: NodeJS.Platform,
+  chosen: Shell,
+  env: NodeJS.ProcessEnv
+): HostShell {
+  if (platform === 'win32') return chosen
+  const path = env.SHELL ?? ''
+  const name = path.slice(path.lastIndexOf('/') + 1)
+  if (name === 'fish') return { kind: 'fish', path }
+  return { kind: 'posix', path: POSIX_SHELLS.includes(name) ? path : '/bin/bash' }
+}
+
 /**
  * `pwsh -NoExit -Command <cmd>` and `cmd /K <cmd>` both run the agent and then
  * keep the shell live, so when the agent quits the developer drops back to a
  * usable prompt instead of the PTY closing (spec: agent-exit → live prompt).
  */
-export function buildSpawnPlan(agent: AgentDef, cwd: string, shell: Shell): SpawnPlan {
+export function buildSpawnPlan(agent: AgentDef, cwd: string, shell: HostShell): SpawnPlan {
+  if (typeof shell === 'object') {
+    return unixPlan(shell, quoteUnix([agent.command, ...agent.args], shell), cwd)
+  }
   if (shell === 'cmd') {
     const autoCommand = [agent.command, ...agent.args].map(quoteCmd).join(' ').trim()
     return { file: 'cmd.exe', args: ['/K', autoCommand], cwd, autoCommand }
@@ -87,7 +146,8 @@ export function buildSpawnPlan(agent: AgentDef, cwd: string, shell: Shell): Spaw
  * quoting would corrupt syntax the user wrote on purpose). Same `-NoExit`/`/K`
  * keep-shell-live convention so the prompt survives after the command ends.
  */
-export function buildRawSpawnPlan(command: string, cwd: string, shell: Shell): SpawnPlan {
+export function buildRawSpawnPlan(command: string, cwd: string, shell: HostShell): SpawnPlan {
+  if (typeof shell === 'object') return unixPlan(shell, command, cwd)
   if (shell === 'cmd') {
     return { file: 'cmd.exe', args: ['/K', command], cwd, autoCommand: command }
   }
@@ -98,15 +158,27 @@ export function buildRawSpawnPlan(command: string, cwd: string, shell: Shell): S
 export const PROMPT_ENV = 'PLAYGROUND_PROMPT'
 
 /**
- * Prompted sibling of `buildSpawnPlan`: always pwsh, whatever the default
- * shell, because cmd cannot carry a line break or `"` inside one argument.
+ * Prompted sibling of `buildSpawnPlan`: always pwsh on Windows, whatever the
+ * default shell, because cmd cannot carry a line break or `"` inside one argument.
  * The prompt never enters this command line (no quoting layer can corrupt
  * it): the PTY env carries it in `PROMPT_ENV`, which the line moves into a
  * local and removes before the agent starts, so the agent's own children never
  * see it. `--` ends option parsing, so a prompt starting with `-` (a Markdown
  * list) is still the positional prompt, after any flags in `args`.
  */
-export function buildPromptSpawnPlan(agent: AgentDef, cwd: string): SpawnPlan {
+export function buildPromptSpawnPlan(
+  agent: AgentDef,
+  cwd: string,
+  shell: HostShell = 'pwsh'
+): SpawnPlan {
+  if (typeof shell === 'object') {
+    const take =
+      shell.kind === 'fish'
+        ? `set p $${PROMPT_ENV}; set -e ${PROMPT_ENV}`
+        : `p=$${PROMPT_ENV}; unset ${PROMPT_ENV}`
+    const line = `${take}; ${quoteUnix([agent.command, ...agent.args], shell)} -- "$p"`
+    return unixPlan(shell, line, cwd)
+  }
   const call = ['&', quotePwsh(agent.command), ...agent.args.map(quotePwsh), '--', '$p'].join(' ')
   const autoCommand = `$p = $env:${PROMPT_ENV}; Remove-Item Env:${PROMPT_ENV}; ${call}`
   return { file: 'pwsh.exe', args: ['-NoExit', '-Command', autoCommand], cwd, autoCommand }

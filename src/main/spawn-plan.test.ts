@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +9,7 @@ import {
   buildPromptSpawnPlan,
   buildRawSpawnPlan,
   buildSpawnPlan,
+  hostShell,
   type AgentDef
 } from './spawn-plan'
 
@@ -199,3 +201,87 @@ async function waitForJson(path: string): Promise<unknown> {
     }
   }
 }
+
+describe('on Linux (HCS-33)', () => {
+  const BASH = { kind: 'posix', path: '/bin/bash' } as const
+  const FISH = { kind: 'fish', path: '/usr/bin/fish' } as const
+
+  it('hosts the line in the login shell, passed whole as an argument', () => {
+    const plan = buildSpawnPlan(CLAUDE, '/work/é', BASH)
+    expect(plan.file).toBe('/bin/sh')
+    expect(plan.args[0]).toBe('-c')
+    expect(plan.args.slice(2)).toEqual(['/bin/bash', 'claude'])
+    expect(plan.cwd).toBe('/work/é')
+    expect(buildRawSpawnPlan("echo 'a b' | cat; ls", '/x', BASH).args[3]).toBe(
+      "echo 'a b' | cat; ls"
+    )
+  })
+
+  it('quotes only what the shell would read as something else', () => {
+    const agent = (command: string, ...args: string[]): AgentDef => ({ name: 'T', command, args })
+    const line = (a: AgentDef, shell: typeof BASH | typeof FISH = BASH): string =>
+      buildSpawnPlan(a, '/x', shell).autoCommand
+    expect(line(agent('claude', '--model', 'opus', '/a/b.json'))).toBe(
+      'claude --model opus /a/b.json'
+    )
+    expect(line(agent('/opt/my tool', "it's", '', '$HOME'))).toBe(
+      "'/opt/my tool' 'it'\\''s' '' '$HOME'"
+    )
+    expect(line(agent('A=b', 'C=d'))).toBe("'A=b' C=d")
+    expect(line(agent('x', 'a\\b'), FISH)).toBe("x 'a\\\\b'")
+  })
+
+  it.each([
+    ['/bin/bash', BASH],
+    ['/usr/bin/zsh', { kind: 'posix', path: '/usr/bin/zsh' }],
+    ['/usr/bin/fish', FISH],
+    ['/usr/bin/nu', BASH],
+    [undefined, BASH]
+  ])('takes %s from SHELL', (SHELL, shell) => {
+    expect(hostShell('linux', 'pwsh', { SHELL })).toEqual(shell)
+  })
+
+  it('keeps the shell chosen in Settings on Windows', () => {
+    expect(hostShell('win32', 'cmd', { SHELL: '/bin/bash' })).toBe('cmd')
+  })
+
+  const installed = ['/bin/bash', '/usr/bin/zsh', '/bin/dash', '/usr/bin/fish'].filter(existsSync)
+  it.skipIf(process.platform === 'win32').each(installed)(
+    '%s hands the agent the prompt as one byte-identical argument, then stays at a prompt',
+    { timeout: 30000 },
+    async (path) => {
+      const dir = await mkdtemp(join(tmpdir(), 'psp-'))
+      try {
+        const echo = join(dir, 'echo it.js')
+        await writeFile(
+          echo,
+          'require("fs").writeFileSync(process.env.PROBE_OUT, JSON.stringify({' +
+            ' argv: process.argv.slice(2), envPrompt: process.env.PLAYGROUND_PROMPT ?? null }))'
+        )
+        const prompt = '- it\'s $HOME `tick` \\ \\\\ "done" 100% !bang! *\nsecond line; ação\n'
+        const agent = { name: 'Echo', command: process.execPath, args: [echo, '--flag'] }
+        const out = join(dir, 'out.json')
+        const plan = buildPromptSpawnPlan(agent, dir, hostShell('linux', 'pwsh', { SHELL: path }))
+        const child = spawn(plan.file, plan.args, {
+          cwd: plan.cwd,
+          env: { ...process.env, HOME: dir, PLAYGROUND_PROMPT: prompt, PROBE_OUT: out },
+          stdio: ['pipe', 'pipe', 'ignore']
+        })
+        let said = ''
+        child.stdout.on('data', (chunk) => (said += chunk))
+        const exited = new Promise((resolve) => child.once('exit', resolve))
+        // Typed at the prompt the line leaves behind.
+        child.stdin.end('echo still-here\nexit\n')
+        await exited
+        expect(JSON.parse(await readFile(out, 'utf8'))).toEqual({
+          argv: ['--flag', '--', prompt],
+          envPrompt: null
+        })
+        // fish reads no commands from a pipe; its prompt was checked in a terminal.
+        if (!path.endsWith('fish')) expect(said).toContain('still-here')
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    }
+  )
+})
