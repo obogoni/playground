@@ -4,6 +4,8 @@
   "description": "Playground — bridges Azure DevOps work items to git worktrees",
   "main": "./out/main/index.js",
   "author": "Otávio Bogoni",
+  "homepage": "https://github.com/obogoni/playground",
+  "desktopName": "playground.desktop",
   "scripts": {
     "format": "prettier --write .",
     "lint": "eslint --cache .",

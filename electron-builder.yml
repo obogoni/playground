@@ -6,6 +6,7 @@ files:
   - '!**/.vscode/*'
   - '!src/*'
   - '!design'
+  - '!dist'
   - '!electron.vite.config.{js,ts,mjs,cjs}'
   - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
@@ -27,9 +28,31 @@ nsis:
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
 linux:
-  target: AppImage
+  # The .deb is the one to install: it adds the menu entry, and the AppArmor
+  # profile Chromium's sandbox needs on Ubuntu 23.10 or later. The AppImage needs
+  # libfuse2, which Ubuntu no longer installs.
+  target:
+    - deb
+    - AppImage
   category: Development
-  icon: resources/icon.png
+  icon: design/icons/playground.icns
+  maintainer: Otávio Bogoni <obogoni@users.noreply.github.com>
+  # The window and its menu entry share a name (package.json#desktopName), or the
+  # dock shows a generic icon.
+  syncDesktopName: true
+deb:
+  # electron-builder's own list, and the sound library Electron does not start without.
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libasound2t64 | libasound2
 appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false

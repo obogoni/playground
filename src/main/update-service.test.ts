@@ -63,6 +63,15 @@ function recordingScheduler(): {
 }
 
 describe('UpdateService', () => {
+  it('leaves a downloaded update for "Restart to update" when a quit may not install it', () => {
+    const { updater } = recordingUpdater()
+    updater.autoInstallOnAppQuit = true // electron-updater's own default
+    const { scheduler } = recordingScheduler()
+    new UpdateService({ updater, isPackaged: true, scheduler, installOnQuit: false }).start()
+    expect(updater.autoDownload).toBe(true)
+    expect(updater.autoInstallOnAppQuit).toBe(false)
+  })
+
   it('tells when an update is downloaded, and installs it silently, starting again (HCS-21, HCS-22)', () => {
     const { updater, state } = recordingUpdater()
     let downloaded = 0
