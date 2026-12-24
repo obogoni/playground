@@ -180,6 +180,10 @@ npm run build:linux  # AppImage
 
 Pre-PR gate: `npm run typecheck && npm run lint && npm test`.
 
+On Ubuntu 23.10 or later, `npm run dev` may stop with "The SUID sandbox helper binary was found, but is
+not configured correctly": AppArmor blocks the namespaces Chromium's sandbox needs. Run
+`npm run dev -- --noSandbox`, which turns that sandbox off for the dev run only.
+
 ## Diagnostics
 
 When the app slows down, an opt-in log records what main is doing. Set `PLAYGROUND_DEBUG_PERF=1` before

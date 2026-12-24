@@ -68,6 +68,11 @@ What Windows showed: `hc update --from` replaces `herdr-core.exe`, and `hc.exe` 
 - An antivirus or SmartScreen that blocks the unsigned `herdr-core.exe`: the test machine has neither in the way. HCS-26 is what the app does then.
 - A logoff of a real Windows account, and an install for all users.
 - Issue #199 could not be read from the cloud machine.
+- The AppImage on an Ubuntu that restricts unprivileged user namespaces. Its launcher tries `unshare -Ur true` and, when that is refused, as Ubuntu 24.04 does, adds `--no-sandbox`: the app should open, without Chromium's sandbox. Read in the launcher and tried with a stand-in for `unshare`, not on such a machine. Where `unshare` is allowed and the app is not, it would stop with the message below.
+
+## On the owner's Ubuntu (2026-12-24)
+
+From a new clone, `npm install`, the node-pty build and `npm run hc:fetch` (0.1.23, linux-x64) worked. `npm run dev` stopped with "The SUID sandbox helper binary was found, but is not configured correctly", Ubuntu's restriction on unprivileged user namespaces. Two ways past it: `npm run dev -- --noSandbox`, or `chrome-sandbox` owned by root with mode 4755, which each reinstall of Electron undoes.
 
 ## Limits
 
