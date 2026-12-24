@@ -73,6 +73,7 @@ Proof: run unit | ✓ C14 names a tab by the last segment of its real path
 Proof: walk - hover a tab (tooltip is the path), close one with ×, another with a middle-click
 
 **C15** - The tab menu is `Close`, `Close Others`, `Close All`, `Copy Path`, `Copy Relative Path`, `Reveal in File Explorer`, in that order; `Close Others` is disabled with one tab; `Copy Relative Path` is listed only for a file inside the work folder and copies `src\a.ts`; `Copy Path` copies the real path; `Reveal in File Explorer` opens Explorer with the file selected (AC 15)
+Proof: run unit | ✓ C15 copies the path relative to the work folder with backslashes
 Proof: run unit | ✓ C15 lists the tab menu in order with its rules
 Proof: walk - right-click a tab, use Copy Path, Copy Relative Path and Reveal in File Explorer, paste the two copies
 
@@ -100,6 +101,7 @@ Proof: run unit | ✓ C21 opens markdown in preview, keeps a toggled view, and g
 Proof: walk - open a `.md`, press Source, switch tabs and back (Source kept), open a `.ts` (no toggle)
 
 **C22** - A link in a rendered `.md` in the panel resolves against the file's own folder: `#x` scrolls; `other.md#y`, `../up.md` and `../../x.ts` that are text open a panel tab (scrolled to `y`); `https` opens the browser; a folder or a non-text file opens with the system; a missing one shows `Link target not found: <path>` (AC 22)
+Proof: run unit | ✓ C22 bases a panel document's links on its own folder, the drive root included
 Proof: run unit | ✓ C22 resolves a panel link against the file's folder and decides its action
 Proof: walk - in a panel `.md`, click an anchor, a sibling `.md#heading`, a `../` file, an `https` link and a missing link
 
@@ -120,6 +122,9 @@ Proof: walk - in the dark app, Ctrl+click `src\a.ts`: the code tab's background 
 
 **C27** - The active tab is always inside the strip's visible part, and a tab menu opened near the window's edge stays inside the window (found in the walk)
 Proof: walk - Ctrl+click 20 files so the strip scrolls: the last one opened is visible; right-click the rightmost tab: the menu is inside the window
+
+**C28** - Only an open moves the keyboard focus into the panel's document: selecting a session whose work folder has a panel and coming back to the Agents direction leave the focus in the agent's terminal, and Reload from Disk leaves it on the button (found by the Verifier)
+Proof: walk - open a file, click the terminal, select another session of the same folder, go to Files and back to Agents, type each time (the keys reach the shell); press Reload from Disk (the focus is on the button, not in the document)
 
 ## Coverage
 
@@ -158,7 +163,7 @@ Proof: walk - Ctrl+click 20 files so the strip scrolls: the last one opened is v
 ## Handoff
 
 - **Settled mid-build:** none
-- **Dispatched:** none
+- **Dispatched:** Verifier (round 1, HEAD f69bb0c, writes verification.md) · screens sub-agent (round 1, HEAD f69bb0c, writes screens.md)
 - **Boundary:** -
 - **Abandoned:** -
 - **Walked:** Windows 11 VM, packaged build of this branch, sessions started from Agents > New session (Ad-hoc shell in a work folder). C4 delete then Ctrl+click: toast `C:\\Users\\dev\\fp\\walk\\repo\\temp.md no longer exists`, no tab. C5 first open 460 of 920; drag left stops at 600 (terminal 320), drag right stops at 320. C6 Ctrl+End scrolls the document; clicking the terminal and typing reaches the shell. C7 `src\\a.ts:42:7` centred on line 42; `docs\\other.md:3` opens in Source on line 3. C10 Files direction: `spec.md` rendered, `paths.txt` in Monaco, no panel. C12 absolute and `c:/.../SRC/A.TS` reuse the tab and flash; `LONGFO~1\\x.md` and the long name are one tab. C13 29 tabs, strip 3025 wide in 459. C14 tooltip is the real path; middle-click and × close. C15 menu in order, Close Others disabled with one tab, Copy Path the real path, Copy Relative Path `docs\\review-6.md` and absent outside the folder, Reveal opens Explorer with the file selected. C17 Close All and Close on the last tab: the panel goes and the terminal takes 920. C18 at 320 the folder ends in `…`, the name whole. C19 click the path: toast `File path copied`, clipboard is the real path. C20 Reload shows binary, too-large, new text, then the missing placeholder in one tab. C21 Source kept across a tab switch, no toggle on a `.ts`. C22 anchor scrolls (spec.md lengthened to scroll), sibling, `../`, `src/foo.ts`, outside, https (Edge), folder (Explorer), missing (toast `Link target not found: gone.md`). C23 session B (other folder) has its own panel, A2 shows A1's tabs. C24 stopped session keeps its panel. C25 quit and restart: no panel in either folder. C26 code tab background rgb(30, 30, 30) in the dark app after the fix. C27 20th tab visible after the fix; the last tab's menu ends at 1127 of 1264.

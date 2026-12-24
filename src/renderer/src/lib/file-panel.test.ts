@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { win32 } from 'node:path'
 import {
   closeOtherTabs,
   closeTabs,
   fileNameOf,
+  linkBaseOf,
   openInPanel,
   panelActionFor,
   panelLinkAction,
@@ -205,6 +207,18 @@ describe('panelLinkAction (AC 22)', () => {
   // name, so `classifyLink` resolves every link against the file's own folder.
   const doc = 'plan.md'
   const text = (path: string): PanelTarget => ({ kind: 'text', path, line: null, col: null })
+
+  it("C22 bases a panel document's links on its own folder, the drive root included", () => {
+    expect(linkBaseOf('C:\\Repo\\docs\\plan.md')).toBe('C:\\Repo\\docs')
+    expect(linkBaseOf('C:\\README.md')).toBe('C:\\')
+    expect(linkBaseOf('c:/repo/docs/plan.md')).toBe('c:/repo/docs')
+    // What `links:target` then resolves (main joins the base with the link's text).
+    expect(win32.join(linkBaseOf('C:\\Repo\\docs\\plan.md'), '../up.md')).toBe('C:\\Repo\\up.md')
+    expect(win32.join(linkBaseOf('C:\\Repo\\docs\\plan.md'), 'other.md')).toBe(
+      'C:\\Repo\\docs\\other.md'
+    )
+    expect(win32.join(linkBaseOf('C:\\README.md'), 'other.md')).toBe('C:\\other.md')
+  })
 
   it("C22 resolves a panel link against the file's folder and decides its action", () => {
     expect(panelLinkAction(classifyLink('#x', doc))).toEqual({ do: 'scroll', anchor: 'x' })

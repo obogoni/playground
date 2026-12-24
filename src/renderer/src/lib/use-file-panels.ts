@@ -25,8 +25,15 @@ export interface UseFilePanels {
   /** `Reload from Disk` (AC 20). */
   reload(folder: string, key: string): void
   setWidth(folder: string, width: number): void
-  /** Bumped by every open: the panel takes the keyboard focus when it changes (AC 6). */
-  focusRequest: number
+  /**
+   * Bumped by every open, for the folder it opened in: that folder's panel
+   * takes the keyboard focus once for it (AC 6). Selecting a session or a
+   * reload makes no request, so the focus stays in the agent's terminal.
+   */
+  focusRequest: { seq: number; folder: string } | null
+  /** True while `seq` is unspent; spending it outlives the panel's mounts. */
+  focusPending(seq: number): boolean
+  spendFocus(seq: number): void
 }
 
 /**
@@ -36,7 +43,8 @@ export interface UseFilePanels {
  */
 export function useFilePanels(): UseFilePanels {
   const [panels, setPanels] = useState<Panels>({})
-  const [focusRequest, setFocusRequest] = useState(0)
+  const [focusRequest, setFocusRequest] = useState<{ seq: number; folder: string } | null>(null)
+  const focusHandled = useRef(0)
   // One counter for flashes, reveals and anchors, so each click is told apart.
   const seq = useRef(0)
 
@@ -71,7 +79,7 @@ export function useFilePanels(): UseFilePanels {
       setPanels((current) =>
         withPanel(current, folder, openInPanel(panelOf(current, folder), target, at).panel)
       )
-      setFocusRequest(at)
+      setFocusRequest({ seq: at, folder })
       read(folder, tabKeyOf(target.path), target.path)
     },
     [read]
@@ -90,7 +98,11 @@ export function useFilePanels(): UseFilePanels {
         if (tab) read(folder, key, tab.path)
       },
       setWidth: (folder, width) => change(folder, (panel) => ({ ...panel, width })),
-      focusRequest
+      focusRequest,
+      focusPending: (at) => at > focusHandled.current,
+      spendFocus: (at) => {
+        focusHandled.current = Math.max(focusHandled.current, at)
+      }
     }),
     [panels, open, change, read, focusRequest]
   )

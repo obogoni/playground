@@ -3,6 +3,7 @@ import type { JSX, PointerEvent as ReactPointerEvent } from 'react'
 import { api } from '../lib/api'
 import {
   fileNameOf,
+  linkBaseOf,
   panelLinkAction,
   relativeInside,
   splitPath,
@@ -71,9 +72,15 @@ export function FilePanel({
   }, [activeKey, panel.tabs.length])
 
   // AC 6: every open from the terminal moves the keyboard focus into the document.
-  const { focusRequest } = panels
+  // Only a new request moves it: mounting the panel, switching sessions or a
+  // reload leaves the focus where it is (in the agent's terminal).
+  const { focusRequest, focusPending, spendFocus } = panels
+  const activeContent = active?.content ?? null
   useEffect(() => {
-    if (focusRequest === 0) return
+    if (!focusRequest || focusRequest.folder !== folder) return
+    if (!focusPending(focusRequest.seq)) return
+    // The content arrives after the open; the request is spent once it is drawn.
+    if (activeContent !== null) spendFocus(focusRequest.seq)
     const frame = requestAnimationFrame(() => {
       const body = rootRef.current?.querySelector<HTMLElement>('.file-panel-doc:not([hidden])')
       const scroller = body?.querySelector<HTMLElement>('.markdown-view-scroller')
@@ -83,8 +90,7 @@ export function FilePanel({
       target?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
-    // The content arrives after the open; focus once it is drawn too.
-  }, [focusRequest, active?.content])
+  }, [focusRequest, focusPending, spendFocus, folder, activeContent])
 
   useEffect(() => {
     if (!menu) return
@@ -343,8 +349,8 @@ function PanelDocument({
     setFlash(tab.flash)
   }, [tab.flash])
 
-  const { folder: fileFolder, name } = splitPath(tab.path)
-  const base = fileFolder.replace(/[\\/]+$/, '') || fileFolder
+  const { name } = splitPath(tab.path)
+  const base = linkBaseOf(tab.path)
 
   // AC 22: a link resolves against the file's own folder, and a text target
   // opens here, inside or outside the work folder.

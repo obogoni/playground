@@ -190,6 +190,16 @@ export function splitPath(path: string): { folder: string; name: string } {
   return { folder: path.slice(0, cut + 1), name: path.slice(cut + 1) }
 }
 
+/**
+ * The folder a panel document's links resolve against (AC 22): the file's own
+ * folder, without its trailing separator, or the drive root `C:\` itself.
+ */
+export function linkBaseOf(path: string): string {
+  const folder = splitPath(path).folder.replace(/[\\/]+$/, '')
+  if (folder === '') return splitPath(path).folder
+  return /^[A-Za-z]:$/.test(folder) ? `${folder}\\` : folder
+}
+
 /** `src\a.ts` for a file inside the work folder, null outside it (AC 15). */
 export function relativeInside(folder: string, path: string): string | null {
   const base = tabKeyOf(folder)
