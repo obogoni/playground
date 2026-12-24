@@ -235,14 +235,19 @@ async function connect(port, pick) {
     ws.addEventListener('error', reject)
   })
   let nextId = 1
+  const answered = new Set()
   let onClose = []
-  ws.addEventListener('close', () => onClose.forEach((tell) => tell()))
+  ws.addEventListener('close', () => {
+    for (let i = 0; i < nextId; i++) answered.add(i)
+    onClose.forEach((tell) => tell())
+  })
   const send = (method, params) =>
     new Promise((resolve, reject) => {
       const id = nextId++
       const onMessage = (event) => {
         const msg = JSON.parse(event.data)
         if (msg.id !== id) return
+        answered.add(id)
         ws.removeEventListener('message', onMessage)
         if (msg.error) reject(new Error(msg.error.message))
         else resolve(msg.result)
@@ -250,6 +255,32 @@ async function connect(port, pick) {
       ws.addEventListener('message', onMessage)
       onClose = [...onClose, () => reject(new Error('closed'))].slice(-50)
       ws.send(JSON.stringify({ id, method, params }))
+      setTimeout(async () => {
+        if (answered.has(id)) return
+        console.log(`DIAG FAIL no answer in 20 s: port ${port} ${target.type} ${target.url} :: ${JSON.stringify(params).slice(0, 160)}`)
+        for (const q of [port, port + 1, port - 1]) {
+          try {
+            const list = await (await fetch(`http://127.0.0.1:${q}/json`, { signal: AbortSignal.timeout(3000) })).json()
+            for (const t of list) {
+              const w = new WebSocket(t.webSocketDebuggerUrl)
+              const got = await Promise.race([
+                new Promise((r) => {
+                  w.addEventListener('message', (e) => r(e.data))
+                  w.addEventListener('error', () => r('ws error'))
+                  w.addEventListener('open', () => w.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: "typeof document === 'undefined' ? 'main ' + process.uptime() : location.href + ' ' + document.readyState + ' ' + document.getElementById('root')?.childElementCount", returnByValue: true } })))
+                }),
+                sleep(4000).then(() => 'NO ANSWER')
+              ])
+              w.close()
+              console.log(`DIAG FAIL ${q} ${t.type} ${t.id === target.id ? 'same' : 'other'} ${t.url}: ${String(got).slice(0, 200)}`)
+            }
+          } catch (err) {
+            console.log(`DIAG FAIL ${q}: ${err.message}`)
+          }
+        }
+        console.log('DIAG FAIL ' + spawnSync('ps', ['-eo', 'pid,ppid,stat,etimes,args', '--cols', '150'], { encoding: 'utf8' }).stdout.split('\n').filter((l) => /electron|hc /.test(l)).join('\nDIAG FAIL '))
+        process.exit(3)
+      }, 20_000).unref()
     })
   const evaluate = async (expression) => {
     const { result, exceptionDetails } = await send('Runtime.evaluate', {
