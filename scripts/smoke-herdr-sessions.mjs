@@ -1,0 +1,799 @@
+/* herdr-sessions smoke: sessions that outlive the app (spec
+ * `.specs/features/herdr-sessions/`), on Linux. Launches the BUILT app on a
+ * temporary home, kills it, opens it again and compares what came back with
+ * what the agents themselves wrote down. The agent is `fake-claude.mjs`; no
+ * Claude account is used. Hand-run, never in CI (TESTING.md).
+ *
+ * Run: npx electron-vite build
+ *      xvfb-run -a node scripts/smoke-herdr-sessions.mjs [scenario...]
+ * Scenarios (all of them without arguments, one after the other):
+ *      crash signal quit fallback port core lost switch
+ * Env: SMOKE_EXE=<packaged app> runs that instead of the dev build;
+ *      SMOKE_OLD_HC=<dir with herdr-core and hc.json> is needed by `switch`;
+ *      SMOKE_SHOTS=<dir> saves screenshots; SMOKE_KEEP=1 keeps the home.
+ */
+import { spawn, spawnSync } from 'node:child_process'
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from 'node:fs'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import electron from 'electron'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const HERE = dirname(fileURLToPath(import.meta.url))
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+const checks = []
+let scenario = ''
+function check(name, ok, detail = '') {
+  checks.push({ name, ok })
+  const n = String(checks.length).padStart(2)
+  console.log(`${n}. ${ok ? 'PASS' : 'FAIL'}  [${scenario}] ${name}${detail ? ` — ${detail}` : ''}`)
+}
+async function until(pred, ms = 10_000, step = 50) {
+  const start = Date.now()
+  for (;;) {
+    const value = await pred()
+    if (value) return value
+    if (Date.now() - start > ms) return null
+    await sleep(step)
+  }
+}
+
+const alive = (pid) => {
+  try {
+    // A zombie answers a signal; its command line is empty.
+    return readFileSync(`/proc/${pid}/cmdline`, 'utf8') !== ''
+  } catch {
+    return false
+  }
+}
+
+/** Every process whose environment or command line names this run's home. */
+function processesOf(home) {
+  const found = []
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue
+    try {
+      const cmdline = readFileSync(`/proc/${entry}/cmdline`, 'utf8').replaceAll('\0', ' ').trim()
+      const environ = readFileSync(`/proc/${entry}/environ`, 'utf8')
+      if (cmdline && `${cmdline}\0${environ}`.includes(home))
+        found.push({ pid: Number(entry), cmdline })
+    } catch {
+      /* gone */
+    }
+  }
+  return found
+}
+/** A home of its own: config, hc's data and state, the fake agent, a repo with a worktree. */
+function makeHome({ hcDir } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'herdr-smoke-'))
+  const bin = join(home, 'bin')
+  const agents = join(home, 'agents')
+  const userData = join(home, '.config', 'Playground-smoke')
+  const repo = join(home, 'work', 'demo')
+  for (const dir of [bin, agents, userData, repo, join(home, 'run')]) {
+    mkdirSync(dir, { recursive: true })
+  }
+  chmodSync(join(home, 'run'), 0o700)
+  symlinkSync(join(HERE, 'fake-claude.mjs'), join(bin, 'claude'))
+  writeFileSync(join(home, '.bashrc'), "PS1='smoke$ '\nalias from-bashrc='echo alias-works'\n")
+  const git = (...args) =>
+    spawnSync('git', ['-c', 'user.name=smoke', '-c', 'user.email=smoke@example.com', ...args], {
+      cwd: repo
+    })
+  git('init', '-b', 'main')
+  writeFileSync(join(repo, 'a.txt'), 'a\n')
+  git('add', '.')
+  git('commit', '-m', 'first')
+  const worktree = join(home, 'work', 'demo-feature')
+  git('worktree', 'add', '-b', 'feature/one', worktree)
+  writeFileSync(
+    join(userData, 'config.json'),
+    JSON.stringify({
+      ui: { direction: 'agents' },
+      workspaces: [{ id: 'w1', path: join(home, 'work') }]
+    })
+  )
+  const env = {
+    ...process.env,
+    HOME: home,
+    SHELL: '/bin/bash',
+    PATH: `${bin}:${process.env.PATH}`,
+    XDG_RUNTIME_DIR: join(home, 'run'),
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_DATA_HOME: join(home, '.local', 'share'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    FAKE_CLAUDE_DIR: agents,
+    ...(hcDir ? { PLAYGROUND_HC_DIR: hcDir } : {})
+  }
+  delete env.ELECTRON_RUN_AS_NODE
+  return { home, agents, userData, repo, worktree, env }
+}
+
+/** One CDP connection: the page's, or the main process's through the inspector. */
+async function connect(port, pick) {
+  const target = await until(async () => {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
+      return list.find(pick)
+    } catch {
+      return null
+    }
+  }, 30_000)
+  if (!target) throw new Error(`nothing to talk to on port ${port}`)
+  const ws = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve)
+    ws.addEventListener('error', reject)
+  })
+  let nextId = 1
+  let onClose = []
+  ws.addEventListener('close', () => onClose.forEach((tell) => tell()))
+  const send = (method, params) =>
+    new Promise((resolve, reject) => {
+      const id = nextId++
+      const onMessage = (event) => {
+        const msg = JSON.parse(event.data)
+        if (msg.id !== id) return
+        ws.removeEventListener('message', onMessage)
+        if (msg.error) reject(new Error(msg.error.message))
+        else resolve(msg.result)
+      }
+      ws.addEventListener('message', onMessage)
+      onClose = [...onClose, () => reject(new Error('closed'))].slice(-50)
+      ws.send(JSON.stringify({ id, method, params }))
+    })
+  const evaluate = async (expression) => {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+      includeCommandLineAPI: true
+    })
+    if (exceptionDetails) {
+      throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+    }
+    return result.value
+  }
+  return { send, evaluate, close: () => ws.close() }
+}
+
+/** Electron's own modules, from an expression evaluated in the main process. */
+const MAIN = `process.getBuiltinModule('module').createRequire(${JSON.stringify(ROOT + '/')})('electron')`
+
+let nextPort = Number(process.env.SMOKE_PORT) || 9500 + (process.pid % 400) * 2
+
+async function launch(place, extraEnv = {}) {
+  const port = nextPort++
+  const inspect = nextPort++
+  const flags = [
+    `--inspect=${inspect}`,
+    ...(process.getuid() === 0 ? ['--no-sandbox'] : []),
+    `--user-data-dir=${place.userData}`,
+    `--remote-debugging-port=${port}`,
+    '--disable-component-update',
+    '--disable-background-networking'
+  ]
+  const exe = process.env.SMOKE_EXE
+  const started = Date.now()
+  const child = spawn(exe ?? electron, exe ? flags : [ROOT, ...flags], {
+    cwd: place.home,
+    env: { ...place.env, ...extraEnv },
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  let output = ''
+  const keep = (raw) => {
+    // What Chromium says of a display with no D-Bus and no GPU.
+    const chunk = String(raw).replace(/^\[\d+:.*\n?/gm, '')
+    output += chunk
+    appendFileSync(join(place.home, 'app.log'), chunk)
+  }
+  child.stdout.on('data', keep)
+  child.stderr.on('data', keep)
+  const exited = new Promise((resolve) => child.on('exit', (code, sig) => resolve(sig ?? code)))
+  const page = await connect(port, (t) => t.type === 'page')
+  await until(() => page.evaluate('document.readyState === "complete" && !!window.api'))
+  await page.evaluate(`(() => {
+    window.__ev = []
+    for (const ch of ['session:data', 'session:exit', 'session:status', 'session:notice',
+      'session:activity', 'host:status'])
+      window.api.on(ch, (p) => window.__ev.push({ at: Date.now(), ch, p }))
+  })()`)
+  const invoke = (channel, payload) =>
+    page.evaluate(`window.api.invoke(${JSON.stringify(channel)}, ${JSON.stringify(payload)})`)
+  const app = {
+    child,
+    page,
+    invoke,
+    started,
+    exited,
+    output: () => output,
+    main: () => connect(inspect, () => true),
+    list: () => invoke('sessions:list'),
+    one: async (id) => (await invoke('sessions:list')).find((s) => s.id === id),
+    type: (id, data) =>
+      page.evaluate(
+        `window.api.send('session:input', ${JSON.stringify({ id, data: `${data}\r` })})`
+      ),
+    /**
+     * Click the session's row in the rail, as a person does, and give the pane
+     * time to lay out. A row does not say which session it is; the terminal it
+     * opens does.
+     */
+    open: async (id) => {
+      // The page lists what it started itself; a push makes it read the list again.
+      const { task } = await app.one(id)
+      await invoke('sessions:set-task', { id, task: task ?? null })
+      await sleep(200)
+      const opened = await page.evaluate(`(async () => {
+        const id = ${JSON.stringify(id)}
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+        const shown = () => window.__ev.find((e) => e.ch === 'session:data')?.p.id
+        const has = () => shown() === id
+        const rows = [...document.querySelectorAll('.session-rail-list [role=option]')]
+        if (rows.some((r) => r.getAttribute('aria-selected') === 'true') && has()) return true
+        for (const row of rows) {
+          window.__ev = window.__ev.filter((e) => e.ch !== 'session:data')
+          row.click()
+          for (let i = 0; i < 80 && !shown(); i++) await wait(50)
+          if (has()) return true
+        }
+        return false
+      })()`)
+      if (!opened) {
+        await app.shot('no-row')
+        throw new Error(`no row opens session ${id}`)
+      }
+      await sleep(700)
+    },
+    /** What the open pane holds: everything since its last reset, without escapes. */
+    shown: async (id) => {
+      const data = await page.evaluate(
+        `window.__ev.filter((e) => e.ch === 'session:data' && e.p.id === ${JSON.stringify(id)})
+          .map((e) => e.p.data).join('')`
+      )
+      return plain(data.slice(data.lastIndexOf('\x1bc') + 1))
+    },
+    shot: async (name) => {
+      if (!process.env.SMOKE_SHOTS) return
+      mkdirSync(process.env.SMOKE_SHOTS, { recursive: true })
+      const { data } = await page.send('Page.captureScreenshot', { format: 'png' })
+      writeFileSync(
+        join(process.env.SMOKE_SHOTS, `${scenario}-${name}.png`),
+        Buffer.from(data, 'base64')
+      )
+    }
+  }
+  return app
+}
+
+const ESC = String.fromCharCode(27)
+const BEL = String.fromCharCode(7)
+const ESCAPES = new RegExp(
+  `${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)|${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}[ -/]*[0-~]`,
+  'g'
+)
+const plain = (text) => text.replace(ESCAPES, '')
+
+const numbers = (text) => [...text.matchAll(/L(\d{5})/g)].map((m) => Number(m[1]))
+/** The agent's numbered lines, each once and in order, from its first to its last. */
+function complete(text, last) {
+  const seen = numbers(text)
+  const wrong = seen.findIndex((n, i) => n !== i + 1)
+  if (wrong !== -1) return `line ${wrong + 1} reads ${seen[wrong]}`
+  return seen.length >= last ? null : `ends at ${seen.length} of ${last}`
+}
+
+/** The fake agents of this home, oldest first. */
+const agentsOf = (place) =>
+  readdirSync(place.agents)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => JSON.parse(readFileSync(join(place.agents, f), 'utf8')))
+    .sort((a, b) => a.pid - b.pid)
+const written = (place, pid) =>
+  readFileSync(join(place.agents, `${pid}.out`), 'utf8')
+    .trim()
+    .split('\n').length
+const order = (place, pid, text) => writeFileSync(join(place.agents, `${pid}.do`), text)
+const hooksOf = (place, pid) => {
+  const file = join(place.agents, `${pid}.hooks`)
+  return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n') : []
+}
+
+/** Start a Claude session and answer it with its agent's process. */
+async function startClaude(place, app, cwd = place.repo, extra = {}) {
+  const before = new Set(agentsOf(place).map((a) => a.pid))
+  const view = await app.invoke('sessions:spawn', { agentName: 'Claude', cwd, ...extra })
+  const agent = await until(() => agentsOf(place).find((a) => !before.has(a.pid)), 15_000)
+  if (!agent) throw new Error('no agent started')
+  await until(() => hooksOf(place, agent.pid).length > 0)
+  return { view, agent }
+}
+
+const core = (place) =>
+  processesOf(place.home).filter((p) => /\/hc\b.* serve\b|\/hc serve/.test(p.cmdline))
+const holders = (place) => processesOf(place.home).filter((p) => /\/hc.* hold\b/.test(p.cmdline))
+
+async function crash(app) {
+  app.child.kill('SIGKILL')
+  await app.exited
+  app.page.close()
+}
+
+/** Quit as the tray's item does, answering the dialog; says what the dialog asked. */
+async function quit(app) {
+  const main = await app.main()
+  await main.evaluate(`(() => {
+    const { app, dialog } = ${MAIN}
+    globalThis.__asked = []
+    dialog.showMessageBox = async (o) => { globalThis.__asked.push(o.message); return { response: 0 } }
+    globalThis.__asked
+  })()`)
+  main.evaluate(`${MAIN}.app.quit()`).catch(() => {})
+  const asked = await main.evaluate('globalThis.__asked[0] ?? null').catch(() => null)
+  // Node waits for an attached debugger before it exits.
+  main.close()
+  const code = await Promise.race([app.exited, sleep(15_000).then(() => 'still running')])
+  return { asked, code }
+}
+
+async function nothingLeft(place, name) {
+  const left = await until(() => processesOf(place.home).length === 0, 5000)
+  check(
+    name,
+    left !== null,
+    left
+      ? ''
+      : processesOf(place.home)
+          .map((p) => `${p.pid} ${p.cmdline.slice(0, 80)}`)
+          .join('; ')
+  )
+}
+
+const periods = (place) => {
+  const dir = place.userData
+  const file = readdirSync(dir).find((f) => f === 'time-log.jsonl')
+  return file
+    ? readFileSync(join(dir, file), 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l))
+    : []
+}
+
+const SCENARIOS = {
+  /** The app is killed with sessions running and opened again. */
+  async crash(place) {
+    let app = await launch(place)
+    const a = await startClaude(place, app)
+    await app.invoke('sessions:rename', { id: a.view.id, title: 'First session' })
+    await app.invoke('sessions:set-task', {
+      id: a.view.id,
+      task: { id: 4321, title: 'A task' }
+    })
+    const b = await startClaude(place, app, place.worktree)
+    await app.invoke('sessions:rename', { id: b.view.id, title: 'Second session' })
+    const c = await startClaude(place, app)
+    await app.invoke('sessions:rename', { id: c.view.id, title: 'Ends while closed' })
+    const adhoc = await app.invoke('sessions:spawn', {
+      agentName: 'Ad-hoc',
+      cwd: place.repo,
+      adhocCommand: 'from-bashrc; echo pid-of-shell $$'
+    })
+    await app.open(a.view.id)
+    await app.type(a.view.id, 'burst 200')
+    await until(() => written(place, a.agent.pid) >= 201)
+    await app.type(a.view.id, 'tick')
+    await sleep(500)
+    await app.shot('1-before-kill')
+    check(
+      'every session is a terminal of herdr-core (HCS-01)',
+      holders(place).length > 0 && !app.output().includes('PTY host'),
+      `${holders(place).length} holder(s)`
+    )
+    await app.open(adhoc.id)
+    const adhocText = await app.shown(adhoc.id)
+    check(
+      'a command runs in bash with its start-up files, then leaves a prompt (HCS-33)',
+      adhocText.includes('alias-works') && adhocText.includes('smoke$'),
+      JSON.stringify(adhocText.slice(0, 80))
+    )
+    // The hours are saved every 60 s, so a crash before that has none to keep.
+    if (process.env.SMOKE_HOURS) await sleep(65_000)
+    await crash(app)
+    const killedAt = Date.now()
+    check('the app process is gone', !alive(app.child.pid), 'killed with SIGKILL')
+
+    await sleep(1000)
+    order(place, b.agent.pid, 'end')
+    order(place, c.agent.pid, 'exit 7')
+    await sleep(9500)
+    const pids = [a.agent.pid, b.agent.pid]
+    check(
+      'the agents still run 10 s after the app was killed (HCS-02)',
+      pids.every(alive),
+      `${((Date.now() - killedAt) / 1000).toFixed(1)} s, pids ${pids.join(', ')}`
+    )
+    const whileClosed = written(place, a.agent.pid)
+
+    app = await launch(place)
+    const back = await app.list()
+    const first = back.find((s) => s.id === a.view.id)
+    const second = back.find((s) => s.id === b.view.id)
+    check(
+      'they are back running, with the same id, title and task (HCS-03)',
+      first?.status === 'running' &&
+        first.title === 'First session' &&
+        first.task?.id === 4321 &&
+        second?.status === 'running' &&
+        second.title === 'Second session' &&
+        second.cwd === place.worktree,
+      `${back.filter((s) => s.status === 'running').length} running`
+    )
+    check(
+      'no agent was started again',
+      agentsOf(place).length === 3 && pids.every(alive),
+      `${agentsOf(place).length} agents in all`
+    )
+    const ended = back.find((s) => s.id === c.view.id)
+    // Its shell stays at a prompt after the agent ends, as in any session.
+    check('the one whose agent ended is still there with its prompt', ended?.status === 'running')
+    await sleep(500)
+    check(
+      'status comes from the transcript: ended turn is waiting (HCS-10)',
+      (await app.one(b.view.id)).activity?.state === 'waiting',
+      (await app.one(b.view.id)).activity?.state
+    )
+    check(
+      'no state without a readable transcript (HCS-11)',
+      (await app.one(a.view.id)).activity === null ||
+        (await app.one(a.view.id)).activity === undefined,
+      JSON.stringify((await app.one(a.view.id)).activity)
+    )
+    check(
+      'no notification for what happened while closed (HCS-12)',
+      (await app.page.evaluate(`window.__ev.filter((e) => e.ch === 'session:notice').length`)) === 0
+    )
+
+    await app.open(a.view.id)
+    await sleep(500)
+    const text = await app.shown(a.view.id)
+    const wrong = complete(text, whileClosed)
+    check(
+      'the pane holds every line, in order and once: before, during and after (HCS-04)',
+      wrong === null,
+      wrong ?? `${numbers(text).length} lines, ${whileClosed} of them written before reopening`
+    )
+    await app.shot('2-after-reopen')
+    await app.type(a.view.id, 'hello again')
+    await app.type(a.view.id, 'size')
+    const answered = await until(async () =>
+      (await app.shown(a.view.id)).includes('typed hello again')
+    )
+    check('keys reach the agent (HCS-05)', answered)
+    const sizeLine = () =>
+      /size (\d+)x(\d+)/.exec(readFileSync(join(place.agents, `${a.agent.pid}.out`), 'utf8'))
+    await until(sizeLine)
+    const before = sizeLine()?.[0]
+    const main = await app.main()
+    await main.evaluate(`${MAIN}.BrowserWindow.getAllWindows()[0].setSize(1500, 900)`)
+    const resized = await until(() =>
+      readFileSync(join(place.agents, `${a.agent.pid}.out`), 'utf8')
+        .split('\n')
+        .filter((l) => l.includes('resized'))
+        .pop()
+    )
+    main.close()
+    check('a new size reaches the agent (HCS-05)', resized, `${before} then ${resized?.slice(7)}`)
+
+    order(place, a.agent.pid, 'tool')
+    const working = await until(
+      async () => (await app.one(a.view.id)).activity?.state === 'working'
+    )
+    check(
+      'a hook after the restart changes the status (HCS-09)',
+      working,
+      hooksOf(place, a.agent.pid).slice(-1)[0]
+    )
+    const named = await until(async () => (await app.one(a.view.id)).name === a.agent.name)
+    check(
+      "Claude's name and Fork are back (HCS-15)",
+      named && (await app.one(a.view.id)).forkable === true
+    )
+    const mine = periods(place).filter((p) => p.sessionId === a.view.id)
+    const lastEnd = Math.max(0, ...mine.map((p) => Date.parse(p.end)))
+    check(
+      'the hours stop with the app: the closed time is not counted (HCS-13)',
+      lastEnd <= killedAt && mine.length === (process.env.SMOKE_HOURS ? 1 : 0),
+      mine.length
+        ? `they end ${((killedAt - lastEnd) / 1000).toFixed(1)} s before the kill`
+        : 'closed before the first 60 s were saved'
+    )
+    const snapshot = await app.invoke('time:snapshot')
+    const open = JSON.stringify(snapshot).includes(a.view.id)
+    check('and start again with the recovered session (HCS-14)', open)
+
+    // HCS-18, HCS-19: config.json loses the session while the app is closed.
+    order(place, b.agent.pid, 'child')
+    const childPid = Number(
+      await until(() => {
+        const file = join(place.agents, `${b.agent.pid}.child`)
+        return existsSync(file) ? readFileSync(file, 'utf8') : null
+      })
+    )
+    await crash(app)
+    const configFile = join(place.userData, 'config.json')
+    const config = JSON.parse(readFileSync(configFile, 'utf8'))
+    config.sessions = config.sessions.filter((s) => s.id !== b.view.id)
+    writeFileSync(configFile, JSON.stringify(config))
+    app = await launch(place)
+    const unknown = (await app.list()).find((s) => s.title === 'Second session')
+    check(
+      'a terminal config.json does not name shows in the rail (HCS-18)',
+      unknown?.status === 'running',
+      unknown?.title
+    )
+    await app.shot('3-unknown-terminal')
+    await app.invoke('sessions:stop', { id: unknown.id })
+    await until(() => !alive(b.agent.pid) && !alive(childPid), 3000)
+    check(
+      'Stop ends its agent and the process it had detached (HCS-19)',
+      !alive(b.agent.pid) && !alive(childPid),
+      `agent ${b.agent.pid}, detached ${childPid}`
+    )
+    await app.invoke('sessions:remove', { id: unknown.id })
+    check('Remove takes the row away', !(await app.one(unknown.id)))
+    return app
+  },
+
+  /** SIGTERM is not a Quit. */
+  async signal(place) {
+    let app = await launch(place)
+    const a = await startClaude(place, app)
+    await sleep(1500)
+    app.child.kill('SIGTERM')
+    const at = Date.now()
+    const code = await Promise.race([app.exited, sleep(10_000).then(() => 'still running')])
+    check('SIGTERM ends the app by itself (HCS-34)', code === 0, `exit ${code}`)
+    app.page.close()
+    await sleep(1000)
+    check('its agent goes on (HCS-34)', alive(a.agent.pid))
+    const last = periods(place)
+      .filter((p) => p.sessionId === a.view.id)
+      .pop()
+    check(
+      'the hours end at that moment (HCS-13, HCS-34)',
+      last && Math.abs(Date.parse(last.end) - at) < 1000,
+      last && `${Date.parse(last.end) - at} ms after the signal`
+    )
+    app = await launch(place)
+    check(
+      'and it is back in the rail',
+      (await app.one(a.view.id))?.status === 'running' && agentsOf(place).length === 1
+    )
+    return app
+  },
+
+  /** A Quit the user confirmed ends everything. */
+  async quit(place) {
+    const app = await launch(place)
+    const a = await startClaude(place, app)
+    await startClaude(place, app, place.worktree)
+    order(place, a.agent.pid, 'child')
+    await sleep(700)
+    check('something is running to be ended', processesOf(place.home).length > 5)
+    return app
+  },
+
+  /** Without herdr-core sessions run in the PTY host, and the app says so. */
+  async fallback(place) {
+    place.env.PLAYGROUND_HC_DIR = join(place.home, 'nothing-here')
+    const app = await launch(place)
+    const notice = await until(() =>
+      page(app, `document.querySelector('.host-notice')?.innerText ?? null`)
+    )
+    check(
+      'the notice says it, with the reason (HCS-27)',
+      notice ===
+        'herdr-core is unavailable: sessions will stop if Playground closes, crashes or restarts to update.\nbinary missing',
+      JSON.stringify(notice)
+    )
+    const logged = app
+      .output()
+      .split('\n')
+      .filter((l) => l.includes('herdr-core is unavailable'))
+    check('one log line has the reason (HCS-29)', logged.length === 1, logged[0])
+    const { view, agent } = await startClaude(place, app)
+    await app.open(view.id)
+    await app.type(view.id, 'hello')
+    check(
+      'a session starts and answers in the PTY host (HCS-26)',
+      await until(async () => (await app.shown(view.id)).includes('typed hello')),
+      `agent ${agent.pid}`
+    )
+    check('no herdr-core process runs', core(place).length === 0)
+    await app.shot('1-notice')
+    return app
+  },
+
+  /** Another program holds the profile's hook port when the app starts. */
+  async port(place) {
+    let app = await launch(place)
+    const a = await startClaude(place, app)
+    const file = join(place.userData, 'agent-hooks', 'port.json')
+    const old = JSON.parse(readFileSync(file, 'utf8')).port
+    order(place, a.agent.pid, 'tool')
+    await until(async () => (await app.one(a.view.id)).activity?.state === 'working')
+    await crash(app)
+    const squatter = createServer((s) => s.destroy()).listen(old, '127.0.0.1')
+    await sleep(300)
+    app = await launch(place)
+    check(
+      'the recovered session shows the status of its transcript',
+      (await app.one(a.view.id)).activity?.state === 'working'
+    )
+    const b = await startClaude(place, app)
+    const now = JSON.parse(readFileSync(file, 'utf8')).port
+    check(
+      'after 10 s a new port serves the new sessions (HCS-32)',
+      now !== old &&
+        b.agent.url.includes(`:${now}/`) &&
+        hooksOf(place, b.agent.pid)[0].endsWith('204'),
+      `${old} then ${now}, first hook ${hooksOf(place, b.agent.pid)[0]}`
+    )
+    order(place, a.agent.pid, 'end')
+    const started = Date.now()
+    const waiting = await until(
+      async () => (await app.one(a.view.id)).activity?.state === 'waiting',
+      8000
+    )
+    check(
+      'the old session follows its transcript (HCS-32)',
+      waiting,
+      `${((Date.now() - started) / 1000).toFixed(1)} s, its hook got ${hooksOf(place, a.agent.pid).pop()}`
+    )
+    squatter.close()
+    return app
+  },
+
+  /** herdr-core's core dies under the running app. */
+  async core(place) {
+    const app = await launch(place)
+    const a = await startClaude(place, app)
+    await app.open(a.view.id)
+    await app.type(a.view.id, 'tick')
+    await sleep(500)
+    const [serve] = core(place)
+    process.kill(serve.pid, 'SIGKILL')
+    const at = Date.now()
+    await until(() => app.output().includes('connection lost'), 5000, 5)
+    await app.type(a.view.id, 'typed while away')
+    const answered = await until(
+      async () => (await app.shown(a.view.id)).includes('typed typed while away'),
+      12_000
+    )
+    check(
+      'the session streams again within 10 s, keys typed meanwhile included (HCS-30)',
+      answered && Date.now() - at < 10_000,
+      `${((Date.now() - at) / 1000).toFixed(1)} s, core ${serve.pid} then ${core(place)[0]?.pid}`
+    )
+    await sleep(500)
+    const upTo = written(place, a.agent.pid)
+    await sleep(500)
+    const text = await app.shown(a.view.id)
+    const wrong = complete(text, upTo)
+    check('no line is lost or shown twice (HCS-30)', wrong === null, wrong ?? `${upTo} lines`)
+    check('the agent is the same one', alive(a.agent.pid) && agentsOf(place).length === 1)
+    return app
+  },
+
+  /** The process that holds a terminal dies. */
+  async lost(place) {
+    const app = await launch(place)
+    const a = await startClaude(place, app)
+    await app.open(a.view.id)
+    for (const { pid } of holders(place)) process.kill(pid, 'SIGKILL')
+    const stopped = await until(async () => (await app.one(a.view.id)).status === 'stopped', 15_000)
+    check('its session ends as stopped (HCS-31)', stopped)
+    const exit = await page(
+      app,
+      `window.__ev.filter((e) => e.ch === 'session:exit').map((e) => e.p)[0] ?? null`
+    )
+    check('and the pane is told it was lost (HCS-31)', exit?.lost === true, JSON.stringify(exit))
+    await app.shot('1-lost')
+    await app.invoke('sessions:respawn', { id: a.view.id })
+    check(
+      'Respawn starts it again',
+      await until(() => agentsOf(place).filter((x) => alive(x.pid)).length === 1)
+    )
+    return app
+  },
+
+  /** The app ships a newer herdr-core than the one its sessions run in. */
+  async switch(place) {
+    const old = process.env.SMOKE_OLD_HC
+    if (!old) return void console.log('    skipped: SMOKE_OLD_HC is not set')
+    const oldVersion = JSON.parse(readFileSync(join(old, 'hc.json'), 'utf8')).version
+    let app = await launch(place, { PLAYGROUND_HC_DIR: old })
+    const a = await startClaude(place, app)
+    await app.open(a.view.id)
+    await app.type(a.view.id, 'burst 100')
+    await until(() => written(place, a.agent.pid) >= 101)
+    const [before] = core(place)
+    await crash(app)
+    app = await launch(place)
+    const running = (await app.one(a.view.id))?.status
+    const [after] = core(place)
+    const version = /running (\S+)/.exec(app.output())?.[1]
+    check(
+      'the core is switched to the shipped build (HCS-23)',
+      version && version !== oldVersion && after.pid !== before.pid,
+      `${oldVersion} then ${version}`
+    )
+    check(
+      'with the session still running in it',
+      running === 'running' && alive(a.agent.pid) && agentsOf(place).length === 1
+    )
+    await app.open(a.view.id)
+    await app.type(a.view.id, 'hello')
+    check(
+      'and answering, with its earlier lines',
+      (await until(async () => (await app.shown(a.view.id)).includes('typed hello'))) &&
+        complete(await app.shown(a.view.id), 102) === null
+    )
+    return app
+  }
+}
+const page = (app, expression) => app.page.evaluate(expression)
+
+const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(SCENARIOS)
+for (const name of wanted) {
+  scenario = name
+  const place = makeHome()
+  try {
+    const app = await SCENARIOS[name](place)
+    if (app) {
+      // Every scenario ends the same way, so each proves the Quit too.
+      const running = (await app.list()).filter((s) => s.status === 'running').length
+      const { asked, code } = await quit(app)
+      check(
+        'Quit asks with the number of sessions (HCS-16)',
+        asked === `${running} running session(s) will be stopped. Quit anyway?`,
+        asked
+      )
+      check('the app ends', code === 0, `exit ${code}`)
+      await nothingLeft(place, 'nothing it started is left (HCS-17)')
+    }
+  } catch (err) {
+    check('the scenario ran to its end', false, err.stack)
+    console.log(readFileSync(join(place.home, 'app.log'), 'utf8').slice(-1500))
+  } finally {
+    for (const { pid } of processesOf(place.home)) {
+      try {
+        process.kill(pid, 'SIGKILL')
+      } catch {
+        /* gone */
+      }
+    }
+    if (process.env.SMOKE_KEEP) console.log(`    kept ${place.home}`)
+    else rmSync(place.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+}
+
+const passed = checks.filter((c) => c.ok).length
+console.log(`\n${passed}/${checks.length} checks passed`)
+process.exit(passed === checks.length ? 0 : 1)
