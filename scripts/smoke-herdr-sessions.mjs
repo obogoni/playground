@@ -235,19 +235,14 @@ async function connect(port, pick) {
     ws.addEventListener('error', reject)
   })
   let nextId = 1
-  const answered = new Set()
   let onClose = []
-  ws.addEventListener('close', () => {
-    for (let i = 0; i < nextId; i++) answered.add(i)
-    onClose.forEach((tell) => tell())
-  })
+  ws.addEventListener('close', () => onClose.forEach((tell) => tell()))
   const send = (method, params) =>
     new Promise((resolve, reject) => {
       const id = nextId++
       const onMessage = (event) => {
         const msg = JSON.parse(event.data)
         if (msg.id !== id) return
-        answered.add(id)
         ws.removeEventListener('message', onMessage)
         if (msg.error) reject(new Error(msg.error.message))
         else resolve(msg.result)
@@ -255,59 +250,6 @@ async function connect(port, pick) {
       ws.addEventListener('message', onMessage)
       onClose = [...onClose, () => reject(new Error('closed'))].slice(-50)
       ws.send(JSON.stringify({ id, method, params }))
-      setTimeout(async () => {
-        if (answered.has(id)) return
-        console.log(`DIAG FAIL no answer in 20 s: port ${port} ${target.type} ${target.url} :: ${JSON.stringify(params).slice(0, 160)}`)
-        for (const q of [port, port + 1, port - 1]) {
-          try {
-            const list = await (await fetch(`http://127.0.0.1:${q}/json`, { signal: AbortSignal.timeout(3000) })).json()
-            for (const t of list) {
-              const w = new WebSocket(t.webSocketDebuggerUrl)
-              const got = await Promise.race([
-                new Promise((r) => {
-                  w.addEventListener('message', (e) => r(e.data))
-                  w.addEventListener('error', () => r('ws error'))
-                  w.addEventListener('open', () => w.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: "typeof document === 'undefined' ? 'main ' + process.uptime() : location.href + ' ' + document.readyState + ' ' + document.getElementById('root')?.childElementCount", returnByValue: true } })))
-                }),
-                sleep(4000).then(() => 'NO ANSWER')
-              ])
-              w.close()
-              console.log(`DIAG FAIL ${q} ${t.type} ${t.id === target.id ? 'same' : 'other'} ${t.url}: ${String(got).slice(0, 200)}`)
-            }
-          } catch (err) {
-            console.log(`DIAG FAIL ${q}: ${err.message}`)
-          }
-        }
-        console.log('DIAG FAIL ' + spawnSync('ps', ['-eo', 'pid,ppid,stat,etimes,args', '--cols', '150'], { encoding: 'utf8' }).stdout.split('\n').filter((l) => /electron|hc /.test(l)).join('\nDIAG FAIL '))
-        try {
-          const m = await connect(globalThis.__app.inspect, () => true)
-          console.log('DIAG FAIL wc ' + (await m.evaluate(`JSON.stringify(${MAIN}.webContents.getAllWebContents().map((w) => [w.getURL(), w.isCrashed(), w.getOSProcessId(), w.isLoading()]))`)))
-          console.log('DIAG FAIL metrics ' + (await m.evaluate(`JSON.stringify(${MAIN}.app.getAppMetrics().map((x) => [x.type, x.pid, x.name]))`)))
-        } catch (err) { console.log('DIAG FAIL main ' + err.message) }
-        try {
-          const m = await connect(globalThis.__app.inspect, () => true)
-          const metrics = JSON.parse(await m.evaluate(`JSON.stringify(${MAIN}.app.getAppMetrics().map((x) => [x.type, x.pid]))`))
-          for (const [type, pid] of metrics) {
-            const cpu = () => readFileSync(`/proc/${pid}/stat`, 'utf8').split(' ').slice(13, 15).join('+')
-            const a = cpu()
-            await sleep(1000)
-            const threads = spawnSync('sh', ['-c', `for t in /proc/${pid}/task/*; do echo "$(cat $t/comm):$(cut -d' ' -f3 $t/stat):$(sudo cat $t/wchan)"; done | sort | uniq -c | tr '\\n' ' '`], { encoding: 'utf8' }).stdout
-            console.log(`DIAG FAIL ${type} ${pid} cpu ${a} then ${cpu()} :: ${threads.slice(0, 700)}`)
-          }
-          const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json()
-          const w = new WebSocket(list.find((t) => t.type === 'page').webSocketDebuggerUrl)
-          w.addEventListener('message', (e) => {
-            const x = JSON.parse(e.data)
-            if (x.method === 'Debugger.scriptParsed') return
-            console.log('DIAG FAIL dbg ' + (x.method === 'Debugger.paused' ? x.params.callFrames.map((f) => `${f.functionName}@${f.url.split('/').pop()}:${f.location.lineNumber}:${f.location.columnNumber}`).join(' < ') : e.data.slice(0, 200)))
-          })
-          await new Promise((r) => w.addEventListener('open', r))
-          w.send('{"id":1,"method":"Debugger.enable"}')
-          w.send('{"id":2,"method":"Debugger.pause"}')
-          await sleep(4000)
-        } catch (err) { console.log('DIAG FAIL extra ' + err.message) }
-        process.exit(3)
-      }, 20_000).unref()
     })
   const evaluate = async (expression) => {
     const { result, exceptionDetails } = await send('Runtime.evaluate', {
@@ -350,7 +292,6 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
   })
   let output = ''
   const keep = (raw) => {
-    globalThis.__raw = ((globalThis.__raw ?? '') + raw).slice(-6000)
     // What Chromium says of a display with no D-Bus and no GPU.
     const chunk = String(raw).replace(/^\[\d+:.*\n?/gm, '')
     output += chunk
@@ -359,7 +300,6 @@ async function launch(place, extraEnv = {}, exe = process.env.SMOKE_EXE) {
   child.stdout.on('data', keep)
   child.stderr.on('data', keep)
   const exited = new Promise((resolve) => child.on('exit', (code, sig) => resolve(sig ?? code)))
-  globalThis.__app = { child, inspect, home: place.home }
   const page = await connect(port, (t) => t.type === 'page')
   // Rendered, so not the blank page a window starts with.
   await until(() =>
