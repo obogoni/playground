@@ -4,6 +4,8 @@
   "description": "Playground — bridges Azure DevOps work items to git worktrees",
   "main": "./out/main/index.js",
   "author": "Otávio Bogoni",
+  "homepage": "https://github.com/obogoni/playground",
+  "desktopName": "playground.desktop",
   "scripts": {
     "format": "prettier --write .",
     "lint": "eslint --cache .",
@@ -15,6 +17,7 @@
     "start": "electron-vite preview",
     "dev": "electron-vite dev",
     "build": "npm run typecheck && electron-vite build",
+    "hc:fetch": "node scripts/hc-fetch.mjs",
     "postinstall": "electron-builder install-app-deps",
     "build:unpack": "npm run build && electron-builder --dir",
     "build:win": "npm run build && electron-builder --win",
@@ -30,10 +33,12 @@
     "@xterm/addon-unicode-graphemes": "^0.4.0",
     "@xterm/addon-webgl": "0.19.0",
     "@xterm/xterm": "^6.0.0",
+    "dompurify": "3.5.2",
     "electron-updater": "^6.8.9",
     "markdown-it": "14.1.0",
     "monaco-editor": "0.56.0",
-    "node-pty": "^1.1.0"
+    "node-pty": "^1.1.0",
+    "pele": "1.13.0"
   },
   "devDependencies": {
     "@electron-toolkit/eslint-config-prettier": "^3.0.0",

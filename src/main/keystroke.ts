@@ -18,6 +18,19 @@ const TERMINAL_REPORT = new RegExp(
   'g'
 )
 
+// Esc and Ctrl+C, each alone in its chunk: as a plain byte, or as the kitty
+// keyboard protocol writes a press. Alone, because every arrow and function key
+// starts with the same escape byte.
+const INTERRUPT_KEY = new RegExp(
+  // eslint-disable-next-line no-control-regex
+  '^(?:\\u001b|\\u0003|\\u001b\\[27(?:;1(?::1)?)?u|\\u001b\\[99;5(?::1)?u)$'
+)
+
+/** True for a key that interrupts Claude Code's turn, which no hook reports. */
+export function isInterruptKey(data: string): boolean {
+  return INTERRUPT_KEY.test(data.replace(TERMINAL_REPORT, ''))
+}
+
 /** True when the chunk carries anything the user actually typed. */
 export function isKeystroke(data: string): boolean {
   return data.replace(TERMINAL_REPORT, '') !== ''

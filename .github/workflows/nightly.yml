@@ -35,6 +35,11 @@ jobs:
       - name: Stamp nightly version from run number
         run: npx tsx scripts/stamp-version.ts --mode=nightly
 
+      # herdr-core, which the app ships and runs its sessions in (AD-072). Checked
+      # against the release's SHA-256.
+      - name: Fetch herdr-core
+        run: npm run hc:fetch
+
       # Bundle main/preload/renderer into out/ before packaging; electron-builder
       # only packages, it doesn't transpile (mirrors `npm run build:win`).
       - name: Build app bundle
@@ -111,3 +116,50 @@ jobs:
                 echo "Pruning old nightly $old"
                 gh release delete "$old" --cleanup-tag --yes || true
               done
+
+  # Adds the Linux package to the pre-release above. Its feed is alpha-linux.yml.
+  linux:
+    needs: nightly
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Quality gate
+        run: npm run typecheck && npm run lint && npm test
+
+      - name: Stamp nightly version from run number
+        run: npx tsx scripts/stamp-version.ts --mode=nightly
+
+      - name: Fetch herdr-core
+        run: npm run hc:fetch
+
+      - name: Build app bundle
+        run: npx electron-vite build
+
+      # desktopName follows the nightly name, so its window gets its own icon.
+      - name: Build (nightly identity, alpha channel)
+        run: |
+          npx electron-builder --linux deb --publish never \
+            -c.appId=com.playground.nightly \
+            -c.productName="Playground Nightly" \
+            -c.extraMetadata.name=playground-nightly \
+            -c.extraMetadata.desktopName=playground-nightly.desktop \
+            -c.linux.icon=design/icons/playground-nightly.icns \
+            -c.publish.channel=alpha
+
+      - name: Add to the nightly pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          gh release upload "v$VERSION" --clobber dist/*.deb dist/alpha-linux.yml

@@ -22,6 +22,9 @@ import {
   removeDirTree
 } from './dir-remover'
 
+/** What these need exists only on Windows: its shells, junctions, file locks or paths. */
+const WINDOWS = process.platform === 'win32'
+
 const ROOT = 'C:\\tmp\\wtm-repo-feature'
 
 /** A Node fs error the way `fs.rm` raises it: a `code` and the offending `path`. */
@@ -281,55 +284,67 @@ describe('removeDirTree against the real filesystem', () => {
     return worktree
   }
 
-  it('unlinks a junction instead of deleting through it', async () => {
-    // WRFT-03 AC 1 + AC 2 — the AD-013 skills junction. This is the assertion
-    // that fails against a git-based deleter: `git worktree remove --force`
-    // recurses into the junction and empties the shared target, then reports
-    // success (measured, spec finding D).
-    const worktree = makeTree('a.txt')
-    const shared = join(root, 'shared')
-    mkdirSync(join(shared, 'nested'), { recursive: true })
-    writeFileSync(join(shared, 'precious.txt'), 'keep me', 'utf8')
-    writeFileSync(join(shared, 'nested', 'deep.txt'), 'keep me too', 'utf8')
-    execFileSync('cmd', ['/c', 'mklink', '/J', join(worktree, '.skills'), shared])
-    // The junction is live: a recursive walk really would reach the target.
-    expect(readFileSync(join(worktree, '.skills', 'precious.txt'), 'utf8')).toBe('keep me')
+  it.skipIf(!WINDOWS)(
+    'unlinks a junction instead of deleting through it',
+    async () => {
+      // WRFT-03 AC 1 + AC 2 — the AD-013 skills junction. This is the assertion
+      // that fails against a git-based deleter: `git worktree remove --force`
+      // recurses into the junction and empties the shared target, then reports
+      // success (measured, spec finding D).
+      const worktree = makeTree('a.txt')
+      const shared = join(root, 'shared')
+      mkdirSync(join(shared, 'nested'), { recursive: true })
+      writeFileSync(join(shared, 'precious.txt'), 'keep me', 'utf8')
+      writeFileSync(join(shared, 'nested', 'deep.txt'), 'keep me too', 'utf8')
+      execFileSync('cmd', ['/c', 'mklink', '/J', join(worktree, '.skills'), shared])
+      // The junction is live: a recursive walk really would reach the target.
+      expect(readFileSync(join(worktree, '.skills', 'precious.txt'), 'utf8')).toBe('keep me')
 
-    const result = await removeDirTree(worktree)
+      const result = await removeDirTree(worktree)
 
-    expect(result).toEqual({ ok: true })
-    expect(existsSync(worktree)).toBe(false)
-    expect(readFileSync(join(shared, 'precious.txt'), 'utf8')).toBe('keep me')
-    expect(readFileSync(join(shared, 'nested', 'deep.txt'), 'utf8')).toBe('keep me too')
-  }, 30000)
+      expect(result).toEqual({ ok: true })
+      expect(existsSync(worktree)).toBe(false)
+      expect(readFileSync(join(shared, 'precious.txt'), 'utf8')).toBe('keep me')
+      expect(readFileSync(join(shared, 'nested', 'deep.txt'), 'utf8')).toBe('keep me too')
+    },
+    30000
+  )
 
-  it('removes a worktree whose junction target is already gone', async () => {
-    // WRFT-03 AC 3: a dangling junction is unlinked like any other entry.
-    const worktree = makeTree('a.txt')
-    const shared = join(root, 'shared')
-    mkdirSync(shared)
-    writeFileSync(join(shared, 'doomed.txt'), 'bye', 'utf8')
-    execFileSync('cmd', ['/c', 'mklink', '/J', join(worktree, '.skills'), shared])
-    rmSync(shared, { recursive: true, force: true })
+  it.skipIf(!WINDOWS)(
+    'removes a worktree whose junction target is already gone',
+    async () => {
+      // WRFT-03 AC 3: a dangling junction is unlinked like any other entry.
+      const worktree = makeTree('a.txt')
+      const shared = join(root, 'shared')
+      mkdirSync(shared)
+      writeFileSync(join(shared, 'doomed.txt'), 'bye', 'utf8')
+      execFileSync('cmd', ['/c', 'mklink', '/J', join(worktree, '.skills'), shared])
+      rmSync(shared, { recursive: true, force: true })
 
-    const result = await removeDirTree(worktree)
+      const result = await removeDirTree(worktree)
 
-    expect(result).toEqual({ ok: true })
-    expect(existsSync(worktree)).toBe(false)
-  }, 30000)
+      expect(result).toEqual({ ok: true })
+      expect(existsSync(worktree)).toBe(false)
+    },
+    30000
+  )
 
-  it('deletes read-only files', async () => {
-    // Spec Edge Cases: read-only content must not turn into a leftover.
-    const worktree = makeTree('sub/readonly.txt')
-    const readonly = join(worktree, 'sub', 'readonly.txt')
-    chmodSync(readonly, 0o444)
-    execFileSync('cmd', ['/c', 'attrib', '+R', readonly])
+  it.skipIf(!WINDOWS)(
+    'deletes read-only files',
+    async () => {
+      // Spec Edge Cases: read-only content must not turn into a leftover.
+      const worktree = makeTree('sub/readonly.txt')
+      const readonly = join(worktree, 'sub', 'readonly.txt')
+      chmodSync(readonly, 0o444)
+      execFileSync('cmd', ['/c', 'attrib', '+R', readonly])
 
-    const result = await removeDirTree(worktree)
+      const result = await removeDirTree(worktree)
 
-    expect(result).toEqual({ ok: true })
-    expect(existsSync(worktree)).toBe(false)
-  }, 30000)
+      expect(result).toEqual({ ok: true })
+      expect(existsSync(worktree)).toBe(false)
+    },
+    30000
+  )
 
   it('deletes a nested repository with its read-only object store', async () => {
     // Spec Edge Cases: git writes loose objects 0444, the classic rm-blocker.
@@ -350,85 +365,101 @@ describe('removeDirTree against the real filesystem', () => {
     expect(existsSync(worktree)).toBe(false)
   }, 30000)
 
-  it('reports the blocked path when a live process holds a directory in the tree', async () => {
-    // WRFT-04 AC 3 + AC 5, and WRFT-02 AC 1: nothing is deregistered because the
-    // deletion never completes — the tree is still there to retry against.
-    const worktree = makeTree('sub/deep.txt', 'untracked.txt')
-    const held = join(worktree, 'sub')
-    await holdCwd(held)
+  it.skipIf(!WINDOWS)(
+    'reports the blocked path when a live process holds a directory in the tree',
+    async () => {
+      // WRFT-04 AC 3 + AC 5, and WRFT-02 AC 1: nothing is deregistered because the
+      // deletion never completes — the tree is still there to retry against.
+      const worktree = makeTree('sub/deep.txt', 'untracked.txt')
+      const held = join(worktree, 'sub')
+      await holdCwd(held)
 
-    const startedAt = Date.now()
-    const result = await removeDirTree(worktree)
-    const elapsed = Date.now() - startedAt
+      const startedAt = Date.now()
+      const result = await removeDirTree(worktree)
+      const elapsed = Date.now() - startedAt
 
-    expect(result.ok).toBe(false)
-    expect(result.code).toBe('EBUSY')
-    expect(result.leftover?.blockedPath).toBe(held)
-    expect(result.leftover?.remaining).toBeGreaterThanOrEqual(1)
-    expect(existsSync(held)).toBe(true)
-    expect(elapsed).toBeLessThan(5000)
-  }, 30000)
+      expect(result.ok).toBe(false)
+      expect(result.code).toBe('EBUSY')
+      expect(result.leftover?.blockedPath).toBe(held)
+      expect(result.leftover?.remaining).toBeGreaterThanOrEqual(1)
+      expect(existsSync(held)).toBe(true)
+      expect(elapsed).toBeLessThan(5000)
+    },
+    30000
+  )
 
-  it('counts the leftovers recursively, not just the direct children of the root', async () => {
-    // WRFT-04 AC 3: `remaining` is the count of entries still present *under* the
-    // worktree root. The exact-count tests above drive the injected `readEntries`
-    // fake, so only a real-fs fixture can pin the real `readdir` wiring.
-    //
-    // The residue is deterministic by construction: the tree is directories only,
-    // so a failed attempt deletes nothing, and the holder's cwd is nested three
-    // levels down. A recursive read therefore reports 3 (`keep`, `keep\a`,
-    // `keep\a\b`) where a non-recursive read of the root would report 1.
-    const worktree = join(root, 'wt')
-    const held = join(worktree, 'keep', 'a', 'b')
-    mkdirSync(held, { recursive: true })
-    await holdCwd(held)
+  it.skipIf(!WINDOWS)(
+    'counts the leftovers recursively, not just the direct children of the root',
+    async () => {
+      // WRFT-04 AC 3: `remaining` is the count of entries still present *under* the
+      // worktree root. The exact-count tests above drive the injected `readEntries`
+      // fake, so only a real-fs fixture can pin the real `readdir` wiring.
+      //
+      // The residue is deterministic by construction: the tree is directories only,
+      // so a failed attempt deletes nothing, and the holder's cwd is nested three
+      // levels down. A recursive read therefore reports 3 (`keep`, `keep\a`,
+      // `keep\a\b`) where a non-recursive read of the root would report 1.
+      const worktree = join(root, 'wt')
+      const held = join(worktree, 'keep', 'a', 'b')
+      mkdirSync(held, { recursive: true })
+      await holdCwd(held)
 
-    const result = await removeDirTree(worktree)
+      const result = await removeDirTree(worktree)
 
-    expect(result.ok).toBe(false)
-    expect(result.leftover).toEqual({ blockedPath: held, remaining: 3 })
-    // The residue really is nested — which is what makes 3 distinguishable from 1.
-    expect(existsSync(held)).toBe(true)
-  }, 30000)
+      expect(result.ok).toBe(false)
+      expect(result.leftover).toEqual({ blockedPath: held, remaining: 3 })
+      // The residue really is nested — which is what makes 3 distinguishable from 1.
+      expect(existsSync(held)).toBe(true)
+    },
+    30000
+  )
 
-  it('counts every leftover entry, files as well as directories', async () => {
-    // WRFT-04 AC 3: `remaining` is the recursive count of *every* entry still
-    // present under the worktree root — not only its directories. The test
-    // above cannot say so: its fixture is directories-only by construction, so
-    // a directories-only count reads the same 3.
-    //
-    // Here the tree is nothing but the locked chain, and the residue after the
-    // failed attempt is exactly `keep`, `keep\a`, `keep\a\held.txt`. That single
-    // number separates four readings at once: recursive-every-entry = 3,
-    // directories-only = 2, files-only = 1, top-level-only = 1. Nothing else
-    // exists under the root, so no sibling's deletion order can make it flaky.
-    const worktree = join(root, 'wt')
-    const held = join(worktree, 'keep', 'a', 'held.txt')
-    mkdirSync(join(worktree, 'keep', 'a'), { recursive: true })
-    writeFileSync(held, 'held', 'utf8')
-    await holdFile(held)
+  it.skipIf(!WINDOWS)(
+    'counts every leftover entry, files as well as directories',
+    async () => {
+      // WRFT-04 AC 3: `remaining` is the recursive count of *every* entry still
+      // present under the worktree root — not only its directories. The test
+      // above cannot say so: its fixture is directories-only by construction, so
+      // a directories-only count reads the same 3.
+      //
+      // Here the tree is nothing but the locked chain, and the residue after the
+      // failed attempt is exactly `keep`, `keep\a`, `keep\a\held.txt`. That single
+      // number separates four readings at once: recursive-every-entry = 3,
+      // directories-only = 2, files-only = 1, top-level-only = 1. Nothing else
+      // exists under the root, so no sibling's deletion order can make it flaky.
+      const worktree = join(root, 'wt')
+      const held = join(worktree, 'keep', 'a', 'held.txt')
+      mkdirSync(join(worktree, 'keep', 'a'), { recursive: true })
+      writeFileSync(held, 'held', 'utf8')
+      await holdFile(held)
 
-    const result = await removeDirTree(worktree)
+      const result = await removeDirTree(worktree)
 
-    expect(result.ok).toBe(false)
-    expect(result.leftover).toEqual({ blockedPath: held, remaining: 3 })
-    // The surviving entry really is a file — which is what makes 3 distinct
-    // from the directories-only 2.
-    expect(existsSync(held)).toBe(true)
-  }, 30000)
+      expect(result.ok).toBe(false)
+      expect(result.leftover).toEqual({ blockedPath: held, remaining: 3 })
+      // The surviving entry really is a file — which is what makes 3 distinct
+      // from the directories-only 2.
+      expect(existsSync(held)).toBe(true)
+    },
+    30000
+  )
 
-  it('succeeds on a retry once the holding process is gone', async () => {
-    // WRFT-02 AC 2: the still-present tree is its own retry handle.
-    const worktree = makeTree('sub/deep.txt')
-    const holder = await holdCwd(join(worktree, 'sub'))
+  it.skipIf(!WINDOWS)(
+    'succeeds on a retry once the holding process is gone',
+    async () => {
+      // WRFT-02 AC 2: the still-present tree is its own retry handle.
+      const worktree = makeTree('sub/deep.txt')
+      const holder = await holdCwd(join(worktree, 'sub'))
 
-    const blocked = await removeDirTree(worktree)
-    expect(blocked.ok).toBe(false)
+      const blocked = await removeDirTree(worktree)
+      expect(blocked.ok).toBe(false)
 
-    await stopHolder(holder)
-    const retried = await removeDirTree(worktree)
+      await stopHolder(holder)
+      const retried = await removeDirTree(worktree)
 
-    expect(retried).toEqual({ ok: true })
-    expect(existsSync(worktree)).toBe(false)
-  }, 30000)
+      expect(retried).toEqual({ ok: true })
+      expect(existsSync(worktree)).toBe(false)
+    },
+    30000
+  )
 })

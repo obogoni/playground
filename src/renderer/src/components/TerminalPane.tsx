@@ -12,6 +12,7 @@ import {
   bufferPositionForMouseEvent,
   rangeContains
 } from '../lib/terminal-buffer-lines'
+import { panelActionFor } from '../lib/file-panel'
 import { linkGestureOnMouseDown, linkGestureOnMouseUp } from '../lib/terminal-link-gesture'
 import {
   createTerminalLinkProvider,
@@ -25,6 +26,7 @@ import {
   selectionForRightClick
 } from '../lib/terminal-keys'
 import { perfEnabled } from '../lib/perf-probe'
+import { TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE } from '../lib/terminal-font'
 import { attachGpuRenderer } from '../lib/terminal-gpu'
 import { formatModeLog, isProbeEnabled, PROBE_FLAG_KEY } from '../lib/terminal-modes'
 import '@xterm/xterm/css/xterm.css'
@@ -39,6 +41,8 @@ interface TerminalPaneProps {
   cwd: string
   /** Surfaces a failed link open (LINK-05, LINK-13). */
   onToast: (message: string) => void
+  /** A Ctrl+click on a text file: shown in the file panel beside the terminal (file-panel AC 1). */
+  onOpenFile: (target: { path: string; line: number | null; col: number | null }) => void
 }
 
 /**
@@ -106,7 +110,8 @@ export function TerminalPane({
   sessionId,
   undoByte,
   cwd,
-  onToast
+  onToast,
+  onOpenFile
 }: TerminalPaneProps): JSX.Element {
   const containerRef = useRef<HTMLDivElement>(null)
   // What the terminal opens into. It has no vertical padding: the fit addon
@@ -120,6 +125,10 @@ export function TerminalPane({
   useEffect(() => {
     onToastRef.current = onToast
   }, [onToast])
+  const onOpenFileRef = useRef(onOpenFile)
+  useEffect(() => {
+    onOpenFileRef.current = onOpenFile
+  }, [onOpenFile])
 
   useEffect(() => {
     const container = containerRef.current
@@ -155,12 +164,8 @@ export function TerminalPane({
 
     const term = new Terminal({
       cursorBlink: true,
-      // Cascadia Mono first, always (INPUT-12): Claude Code's boxed TUI uses
-      // corner glyphs (U+23BE/U+23BF) that JetBrains Mono lacks — the browser
-      // fallback breaks the grid at any pane width (UAT 2026-08-31: broken
-      // maximized, correct narrow; the only variable was the font).
-      fontFamily: "'Cascadia Mono', Consolas, 'JetBrains Mono', monospace",
-      fontSize: 13,
+      fontFamily: TERMINAL_FONT_FAMILY,
+      fontSize: TERMINAL_FONT_SIZE,
       theme: readTheme(),
       // Unicode width/grapheme handling needs the experimental unicode API
       // (UNIC-01..13): without this, term.unicode throws on access and the
@@ -311,10 +316,29 @@ export function TerminalPane({
       }
     }
     // The press being tracked between mousedown and mouseup; dies with the pane.
-    let pendingLink: { clientX: number; clientY: number; hit: LinkHit } | null = null
-    const activateLink = async (hit: LinkHit): Promise<void> => {
+    let pendingLink: {
+      clientX: number
+      clientY: number
+      hit: LinkHit
+      external: boolean
+    } | null = null
+    const activateLink = async (hit: LinkHit, external: boolean): Promise<void> => {
       const known = hit.kind === 'path' && hit.state === 'unprobed' ? await hit.settled : hit
       if (!known) return
+      // file-panel AC 1, 3, 8: a Ctrl+click on a text file opens it in the
+      // panel; anything else, and every Shift+Ctrl+click, goes on as before.
+      if (!external && known.kind !== 'url') {
+        const target = await api.invoke(
+          'links:target',
+          known.kind === 'fileUrl'
+            ? { fileUrl: known.url }
+            : { cwd, pathText: known.pathText, line: known.line, col: known.col }
+        )
+        if (panelActionFor(target, external) === 'panel' && target.kind === 'text') {
+          onOpenFileRef.current({ path: target.path, line: target.line, col: target.col })
+          return
+        }
+      }
       const result =
         known.kind === 'url'
           ? await api.invoke('links:openUrl', { url: known.url })
@@ -328,7 +352,7 @@ export function TerminalPane({
       // press retires it, or the next plain click's release would be swallowed.
       pendingLink = null
       // The chord first, so a plain click never hit-tests (and never probes).
-      if (linkGestureOnMouseDown(event, true) !== 'intercept') return
+      if (linkGestureOnMouseDown(event, true) === 'pass') return
       const cell = bufferPositionForMouseEvent(term, event)
       const hit = !cell
         ? null
@@ -336,20 +360,26 @@ export function TerminalPane({
           ? hitForOscTarget(hoveredOsc.text)
           : links.hitTest(cell.x, cell.y)
       // Over nothing, the press stays the agent's (LINK-15).
-      if (linkGestureOnMouseDown(event, hit) !== 'intercept' || !hit) return
+      const gesture = linkGestureOnMouseDown(event, hit)
+      if (gesture === 'pass' || !hit) return
       event.preventDefault()
       event.stopPropagation()
-      pendingLink = { clientX: event.clientX, clientY: event.clientY, hit }
+      pendingLink = {
+        clientX: event.clientX,
+        clientY: event.clientY,
+        hit,
+        external: gesture === 'external'
+      }
     }
     const onLinkMouseUp = (event: MouseEvent): void => {
       if (!pendingLink) return
       event.preventDefault()
       event.stopPropagation()
-      const { hit } = pendingLink
+      const { hit, external } = pendingLink
       const action = linkGestureOnMouseUp(pendingLink, event)
       pendingLink = null
       if (action === 'open') {
-        activateLink(hit).catch((err) =>
+        activateLink(hit, external).catch((err) =>
           onToastRef.current(err instanceof Error ? err.message : String(err))
         )
       }
@@ -461,6 +491,8 @@ export function TerminalPane({
       // A host crash has no meaningful exit code: say what happened (PTYH-23).
       if (payload.hostExited) {
         term.write('\r\n\x1b[2m[PTY host exited unexpectedly]\x1b[0m\r\n')
+      } else if (payload.lost) {
+        term.write('\r\n\x1b[2m[herdr-core lost this terminal]\x1b[0m\r\n')
       } else {
         term.write(`\r\n\x1b[2m[shell exited with code ${payload.exitCode}]\x1b[0m\r\n`)
       }

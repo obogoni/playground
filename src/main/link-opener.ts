@@ -1,4 +1,4 @@
-import { win32 as path } from 'node:path'
+import { posix, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { PathKind, ProbeResult } from '../shared/links'
 import type { LaunchResult } from '../shared/shortcuts'
@@ -11,6 +11,8 @@ export interface LinkOpenerDeps {
   openPath(path: string): Promise<string>
   openExternal(url: string): Promise<void>
   spawnDetached(command: string, args: string[]): Promise<boolean>
+  /** How paths are spelled and opened; Windows when absent. */
+  platform?: NodeJS.Platform
   /** Whether Windows associates an app with the extension (leading dot included). */
   hasAssociation(ext: string): Promise<boolean>
 }
@@ -28,11 +30,7 @@ export class LinkOpener {
 
   /** `~/` → home, relative → against cwd; null unless the result is absolute (LINK-12, LINK-29). */
   resolveCandidate(cwd: string, pathText: string): string | null {
-    const expanded = /^~[\\/]/.test(pathText)
-      ? path.join(this.deps.homedir(), pathText.slice(2))
-      : pathText
-    const resolved = path.isAbsolute(expanded) ? path.normalize(expanded) : path.join(cwd, expanded)
-    return path.isAbsolute(resolved) ? resolved : null
+    return resolvePrinted(this.deps.homedir(), cwd, pathText, this.deps.platform)
   }
 
   async probe(cwd: string, paths: string[]): Promise<ProbeResult[]> {
@@ -87,24 +85,10 @@ export class LinkOpener {
    * other scheme; a `#L10C5` fragment or `:line:col` suffix is dropped (LINK-09).
    */
   async openFileUrl(url: string): Promise<LaunchResult> {
-    let parsed: URL
-    try {
-      parsed = new URL(url)
-    } catch {
-      return { ok: false, error: `Only local file links open here — ${url}` }
-    }
-    if (parsed.protocol !== 'file:' || (parsed.hostname && parsed.hostname !== 'localhost')) {
-      return { ok: false, error: `Only local file links open here — ${url}` }
-    }
-    parsed.hash = ''
-    parsed.search = ''
-    let absolutePath: string
-    try {
-      absolutePath = fileURLToPath(parsed, { windows: true }).replace(/(?::\d+){1,2}$/, '')
-    } catch {
-      return { ok: false, error: `Only local file links open here — ${url}` }
-    }
-    return this.openAbsolute(path.normalize(absolutePath))
+    const local = localFileOfUrl(url, this.deps.platform)
+    return local
+      ? this.openAbsolute(local.path)
+      : { ok: false, error: `Only local file links open here — ${url}` }
   }
 
   /** Directory → Explorer; file → default app or the chooser (LINK-09..11, LINK-13). */
@@ -113,10 +97,17 @@ export class LinkOpener {
     if (kind === 'missing') {
       return { ok: false, error: `${absolutePath} no longer exists` }
     }
+    if ((this.deps.platform ?? 'win32') !== 'win32') {
+      // The desktop's own handler opens folders and files alike.
+      const failure = await this.deps.openPath(absolutePath)
+      return failure === ''
+        ? { ok: true }
+        : { ok: false, error: `Couldn’t open ${absolutePath}: ${failure}` }
+    }
     if (kind === 'dir') {
       return this.launch('explorer.exe', [absolutePath], absolutePath)
     }
-    const ext = path.extname(absolutePath)
+    const ext = win32.extname(absolutePath)
     if (ext && (await this.deps.hasAssociation(ext))) {
       const failure = await this.deps.openPath(absolutePath)
       if (failure === '') return { ok: true }
@@ -137,4 +128,52 @@ export class LinkOpener {
       return 'missing'
     }
   }
+}
+
+/** `~/` → home, relative → against cwd; null unless the result is absolute (LINK-12, LINK-29). */
+export function resolvePrinted(
+  homedir: string,
+  cwd: string,
+  pathText: string,
+  platform: NodeJS.Platform = 'win32'
+): string | null {
+  const path = platform === 'win32' ? win32 : posix
+  const expanded = /^~[\\/]/.test(pathText) ? path.join(homedir, pathText.slice(2)) : pathText
+  const resolved = path.isAbsolute(expanded) ? path.normalize(expanded) : path.join(cwd, expanded)
+  return path.isAbsolute(resolved) ? resolved : null
+}
+
+/**
+ * The local path an OSC 8 `file:` URL names, with the line and column it
+ * points at: a `:line[:col]` suffix or a `#L10C5` fragment (LINK-21, file-panel
+ * AC 7). Null for any other scheme, a UNC host, or a URL with no drive path.
+ */
+export function localFileOfUrl(
+  url: string,
+  platform: NodeJS.Platform = 'win32'
+): { path: string; line: number | null; col: number | null } | null {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'file:' || (parsed.hostname && parsed.hostname !== 'localhost')) {
+    return null
+  }
+  const fragment = /^#L(\d+)(?:C(\d+))?$/i.exec(parsed.hash)
+  parsed.hash = ''
+  parsed.search = ''
+  let absolutePath: string
+  try {
+    absolutePath = fileURLToPath(parsed, { windows: platform === 'win32' })
+  } catch {
+    return null
+  }
+  const suffix = /((?::\d+){1,2})$/.exec(absolutePath)
+  const numbers = suffix ? suffix[1].slice(1).split(':').map(Number) : []
+  if (suffix) absolutePath = absolutePath.slice(0, -suffix[1].length)
+  const line = numbers[0] ?? (fragment ? Number(fragment[1]) : null)
+  const col = numbers[1] ?? (fragment?.[2] !== undefined ? Number(fragment[2]) : null)
+  return { path: (platform === 'win32' ? win32 : posix).normalize(absolutePath), line, col }
 }

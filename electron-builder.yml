@@ -6,12 +6,19 @@ files:
   - '!**/.vscode/*'
   - '!src/*'
   - '!design'
+  - '!dist'
   - '!electron.vite.config.{js,ts,mjs,cjs}'
   - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - '!resources/hc/**'
 asarUnpack:
   - 'resources/**'
+# herdr-core, which owns the sessions' terminals (AD-072). `npm run hc:fetch` puts it
+# there; without it the app runs sessions in the PTY host and says so.
+extraResources:
+  - from: resources/hc/${platform}-${arch}
+    to: hc
 win:
   executableName: playground
   icon: design/icons/playground.ico
@@ -20,6 +27,35 @@ nsis:
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
+linux:
+  # The .deb is the one to install: it adds the menu entry, and the AppArmor
+  # profile Chromium's sandbox needs on Ubuntu 23.10 or later. The AppImage needs
+  # libfuse2, which Ubuntu no longer installs.
+  target:
+    - deb
+    - AppImage
+  category: Development
+  icon: design/icons/playground.icns
+  maintainer: Otávio Bogoni <obogoni@users.noreply.github.com>
+  # The window and its menu entry share a name (package.json#desktopName), or the
+  # dock shows a generic icon.
+  syncDesktopName: true
+deb:
+  # electron-builder's own list, and two libraries Electron does not start without.
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libasound2t64 | libasound2
+    - libgbm1
+appImage:
+  artifactName: ${name}-${version}.${ext}
 npmRebuild: false
 publish:
   provider: github

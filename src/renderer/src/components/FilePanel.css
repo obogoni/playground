@@ -1,0 +1,221 @@
+/*
+ * The file panel at the right of an agent's terminal (file-panel; the
+ * right-hand pane of captures/orca-review-6.png): the tab strip, the path line,
+ * then the document. One flex column, so Monaco's `automaticLayout` and the
+ * rendered document get a sized box for the remaining height.
+ */
+
+.file-panel {
+  position: relative;
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+  outline: none;
+}
+
+/* AC 5: the left edge, a few pixels wide, drags the width. */
+.file-panel-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  z-index: 5;
+  cursor: col-resize;
+}
+
+.file-panel-resize:hover {
+  background: var(--accent);
+  opacity: 0.35;
+}
+
+/* AC 13: one row that scrolls sideways when the tabs do not fit. */
+.file-panel-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 4px 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: thin;
+}
+
+/* As the capture draws it: the active tab is a filled chip inside the strip. */
+.file-panel-tab {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  color: var(--text-muted);
+}
+
+.file-panel-tab:hover {
+  background: var(--panel);
+}
+
+.file-panel-tab.active {
+  background: var(--panel-2);
+}
+
+.file-panel-tab-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 5px 4px 5px 10px;
+  font-size: 12.5px;
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-panel-tab.active .file-panel-tab-label {
+  color: var(--text);
+}
+
+/* file-panel-watch AC 9: the file is gone; its last text is still readable below. */
+.file-panel-tab.deleted .file-panel-tab-name {
+  text-decoration: line-through;
+}
+
+.file-panel-tab-close {
+  display: flex;
+  align-items: center;
+  padding: 5px 8px 5px 4px;
+  color: var(--text-faint);
+}
+
+.file-panel-tab-close:hover {
+  color: var(--text);
+}
+
+/* AC 18: the absolute path in monospace; only the folder part is cut. */
+.file-panel-pathline {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 2px 8px 2px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.file-panel-path {
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  padding: 2px 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.file-panel-path:hover {
+  color: var(--text);
+}
+
+.file-panel-path-folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-panel-path-name {
+  flex: 0 0 auto;
+}
+
+.file-panel-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.file-panel-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+}
+
+.file-panel-toggle {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.file-panel-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--text-muted);
+}
+
+.file-panel-action:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.file-panel-action[aria-pressed='true'] {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.file-panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.file-panel-doc {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.file-panel-doc[hidden] {
+  display: none;
+}
+
+.file-panel-doc:focus,
+.file-panel-doc .markdown-view-scroller:focus {
+  outline: none;
+}
+
+/* AC 12: a reused tab's document flashes: a 6% accent tint that fades in 1.2 s. */
+.file-panel-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  animation: file-panel-flash 1.2s ease-out forwards;
+}
+
+@keyframes file-panel-flash {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}

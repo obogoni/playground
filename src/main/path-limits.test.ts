@@ -13,6 +13,9 @@ import {
   type PathLimitInput
 } from './path-limits'
 
+/** What these need exists only on Windows: its shells, junctions, file locks or paths. */
+const WINDOWS = process.platform === 'win32'
+
 const refMessage = (n: number): string =>
   `The branch's ref path is ${n} characters, over Windows' limit of 259. Shorten the name, or enable core.longpaths in the repository.`
 const reflogMessage = (n: number): string =>
@@ -355,25 +358,28 @@ describe('checkCreatePaths (real repositories)', () => {
     }
   )
 
-  it('reports nothing when core.longpaths is not a boolean, since git then refuses to run (BSLG-39)', async () => {
-    const configFile = join(repo, '.git', 'config')
-    run(repo, 'config', 'core.longpaths', 'maybe')
-    try {
-      expect(() => run(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')).toThrow(
-        /fatal: bad boolean config value 'maybe' for 'core.longpaths'/
-      )
-      const branch = branchWithRefPath('maybe', 270)
-      expect(
-        await checkCreatePaths(
-          { repoPath: repo, worktreeTemplate: SHORT_TEMPLATE, branch, baseBranch: 'main' },
-          win32
+  it.skipIf(!WINDOWS)(
+    'reports nothing when core.longpaths is not a boolean, since git then refuses to run (BSLG-39)',
+    async () => {
+      const configFile = join(repo, '.git', 'config')
+      run(repo, 'config', 'core.longpaths', 'maybe')
+      try {
+        expect(() => run(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')).toThrow(
+          /fatal: bad boolean config value 'maybe' for 'core.longpaths'/
         )
-      ).toBeNull()
-    } finally {
-      // git refuses to run inside the repository now, so the value is reset from outside it.
-      run(root, 'config', '--file', configFile, 'core.longpaths', 'false')
+        const branch = branchWithRefPath('maybe', 270)
+        expect(
+          await checkCreatePaths(
+            { repoPath: repo, worktreeTemplate: SHORT_TEMPLATE, branch, baseBranch: 'main' },
+            win32
+          )
+        ).toBeNull()
+      } finally {
+        // git refuses to run inside the repository now, so the value is reset from outside it.
+        run(root, 'config', '--file', configFile, 'core.longpaths', 'false')
+      }
     }
-  })
+  )
 
   it("refuses when the global config holds true and the repository's own holds false (BSLG-40)", async () => {
     const globalConfig = join(root, 'global.gitconfig')
@@ -450,16 +456,19 @@ describe('checkCreatePaths (real repositories)', () => {
     })
   })
 
-  it('treats a branch git cannot read with core.longpaths off as new (AC 17)', async () => {
-    // T1: a ref path of 270 does not resolve under core.longpaths=false, so the checkout
-    // would write a new ref.
-    const branch = branchWithRefPath('unread', 270)
-    run(repo, '-c', 'core.longpaths=true', 'branch', branch, 'main')
-    expect(gitSeesBranch(repo, branch)).toBe(false)
-    expect(
-      await checkCreatePaths({ repoPath: repo, worktreeTemplate: SHORT_TEMPLATE, branch }, win32)
-    ).toBe(refMessage(270))
-  })
+  it.skipIf(!WINDOWS)(
+    'treats a branch git cannot read with core.longpaths off as new (AC 17)',
+    async () => {
+      // T1: a ref path of 270 does not resolve under core.longpaths=false, so the checkout
+      // would write a new ref.
+      const branch = branchWithRefPath('unread', 270)
+      run(repo, '-c', 'core.longpaths=true', 'branch', branch, 'main')
+      expect(gitSeesBranch(repo, branch)).toBe(false)
+      expect(
+        await checkCreatePaths({ repoPath: repo, worktreeTemplate: SHORT_TEMPLATE, branch }, win32)
+      ).toBe(refMessage(270))
+    }
+  )
 
   it('reports nothing for a folder that is not a repository (BSLG-41)', async () => {
     const plain = join(root, 'plain')

@@ -13,7 +13,7 @@ import {
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, realpath, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { join, resolve } from 'path'
@@ -42,10 +42,15 @@ import {
 } from './diagnostics'
 import { diffStats, readDiffSides } from './file-diff'
 import { discardChanges } from './file-discard'
-import { readForView } from './file-reader'
+import { readAbsoluteForView, readForView } from './file-reader'
 import { changedSince, listBases, listDir } from './file-tree'
 import { FileWatcher, type Scheduler } from './file-watcher'
 import { git } from './git'
+import { createHcShell } from './hc/hc-process'
+import { installHc, removeOtherBuilds, type HcBuild } from './hc/hc-install'
+import { HcPort } from './hc/hc-port'
+import { createHookPortStore, startOnProfilePort } from './hook-port'
+import { loginSessionClosing } from './login-session'
 import { GitHubGateway } from './github-gateway'
 import { GitHubPrClient } from './github-pr'
 import { GitStateWatcher } from './git-state-watcher'
@@ -55,6 +60,7 @@ import { checkIgnored } from './ignore-check'
 import { emit, handle, onSend } from './ipc'
 import { KnownWorktrees } from './known-worktrees'
 import { purgePasteDir } from './paste-temp'
+import { devUserData, hcSessionName, localDataDir } from './profile'
 import { checkCreatePaths } from './path-limits'
 import { ensurePromptsFolder, listPrompts } from './prompt-library'
 import { NODE_PRESET_FS, createPresetStore } from './agent-preset-store'
@@ -64,6 +70,7 @@ import { withPostCreateHook } from './post-create-hook'
 import { HIDDEN_ARG, LoginItemService } from './login-item'
 import { PtyHostClient } from './pty-host-client'
 import { forkPtyHost } from './pty-host-fork'
+import { sweepProcesses } from './hc/process-sweep'
 import { RecountScheduler } from './recount-scheduler'
 import { resolvePostCreateCommand } from './repo-config'
 import { scanRepos } from './repo-scanner'
@@ -71,7 +78,12 @@ import { quitDialog, QUIT_RESPONSE, ResidencyController } from './residency-cont
 import { parseRemote } from './remote-url'
 import { scrubAuthEnv } from './scrub-auth-env'
 import { SessionManager, type ActivityHooks, type EmitFn } from './session-manager'
+import { SessionHost } from './session-host'
+import { hostShell } from './spawn-plan'
+import { readTurn } from './transcript-status'
 import { LinkOpener } from './link-opener'
+import { panelTargetOf } from './panel-target'
+import { fileVersion, PanelWatcher } from './panel-watcher'
 import { SessionNamePoller } from './session-name-poller'
 import { SessionNotifier } from './session-notifier'
 import { UnseenBadge } from './unseen-badge'
@@ -226,8 +238,14 @@ let timeTracker: TimeTracker | null = null
 let stopHookServer: (() => Promise<void>) | null = null
 /** Kills the in-flight `claude agents --json` on quit (SNAME-14). */
 let namePoller: SessionNamePoller | null = null
-/** Owns every PTY, in a utility process so ConPTY creation never blocks main (PTYH-01). */
-let ptyHost: PtyHostClient | null = null
+/** Where the sessions' terminals run: herdr-core, or the PTY host without it (AD-072). */
+let sessionHost: SessionHost | null = null
+/** Settles once the terminals an earlier run left are back in the rail (HCS-03). */
+let recovered: Promise<void> | null = null
+let recoveryDone = false
+/** Removes the hc builds nothing runs from any more; set once hc is installed. */
+let removeOldBuilds: (() => Promise<void>) | null = null
+let updates: UpdateService | null = null
 /** The taskbar dot for notifications raised while the window was away (TBDT). */
 let unseenBadge: UnseenBadge | null = null
 /** The tray icon that keeps the app reachable while the window is hidden (TRAY-01). */
@@ -245,20 +263,32 @@ function revealWindow(): void {
   mainWindow.focus()
 }
 
-/** The X hides the app; only the tray's Quit or a Windows logoff quits it (AD-067). */
+/** The X hides the app; the tray, the app's menu, a logoff or a signal end it (AD-067). */
 const residency = new ResidencyController({
   hideWindow: () => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide()
   },
   revealWindow,
   runningCount: () => sessionManager?.list().filter((s) => s.status === 'running').length ?? 0,
+  counting: () => (recoveryDone ? null : recovered),
+  sessionsOutlive: () => sessionHost?.status.kind === 'herdr',
   confirmQuit: async (running) => {
     // No parent window: a dialog parented to a hidden window would not show.
     const { response } = await dialog.showMessageBox(quitDialog(running))
     return response === QUIT_RESPONSE
   },
-  quit: () => app.quit()
+  quit: () => app.quit(),
+  restart: () => void restartToUpdate()
 })
+
+// Before the lock, which is per profile: a dev run and the installed app are two
+// profiles and share nothing (HCS-08, #159).
+const devProfile = devUserData({
+  isPackaged: app.isPackaged,
+  explicitUserData: app.commandLine.hasSwitch('user-data-dir'),
+  appData: app.getPath('appData')
+})
+if (devProfile !== null) app.setPath('userData', devProfile)
 
 // One main process per user-data dir (TRAY-30): a losing launch quits before
 // creating any window, PTY host or hook server, and brings the running one
@@ -266,7 +296,20 @@ const residency = new ResidencyController({
 const hasInstanceLock = app.requestSingleInstanceLock()
 if (!hasInstanceLock) app.quit()
 app.on('second-instance', () => residency.reveal())
-app.on('before-quit', () => residency.onBeforeQuit())
+if (hasInstanceLock) app.on('before-quit', (event) => residency.onBeforeQuit(event))
+
+/** The tray's menu as it stands; built again when an update is downloaded (HCS-21). */
+function showTrayMenu(): void {
+  tray?.setContextMenu(Menu.buildFromTemplate(residency.menuTemplate()))
+}
+
+/** The hc build this app ships; `PLAYGROUND_HC_DIR` points the smokes at another one. */
+function bundledHcDir(): string {
+  if (process.env.PLAYGROUND_HC_DIR) return process.env.PLAYGROUND_HC_DIR
+  return app.isPackaged
+    ? join(process.resourcesPath, 'hc')
+    : join(app.getAppPath(), 'resources', 'hc', `${process.platform}-${process.arch}`)
+}
 
 function createWindow(): void {
   // Create the browser window.
@@ -323,17 +366,65 @@ function createWindow(): void {
   })
 }
 
-/** How long quit waits for the PTY host to kill every PTY and exit (PTYH-18). */
-const PTY_HOST_SHUTDOWN_MS = 3000
+/** How long quit waits for the terminals' owner to end them all and exit (PTYH-18). */
+const HOST_SHUTDOWN_MS = 3000
+
+let closing: Promise<void> | null = null
+let closed = false
 
 /**
- * True while the will-quit guard below holds a quit back for the PTY host.
- * That emission is cancelled and re-raised by `app.quit()` once the host is
- * gone, so every other will-quit handler skips it and runs once, on the quit
- * that goes through.
+ * End everything the app runs, once, as the ending under way says (design D5):
+ * `stop` kills every session and what it started (HCS-17, PTYH-17); `leave`
+ * only lets go of the ones herdr-core runs (HCS-22, HCS-34).
+ */
+function closeDown(): Promise<void> {
+  closing ??= (async () => {
+    if (residency.ending === 'leave') {
+      // The hours end now; the next start opens new ones (HCS-13).
+      timeTracker?.closeAll()
+      await sessionHost?.leave(HOST_SHUTDOWN_MS)
+    } else {
+      sessionManager?.killAll()
+      await sessionHost?.shutdown(HOST_SHUTDOWN_MS)
+      await removeOldBuilds?.()
+      // After killAll: its synchronous finalize already ended each run, so this only
+      // closes whatever is still open, at the quit instant (TIME-09).
+      timeTracker?.closeAll()
+    }
+    namePoller?.dispose()
+    await stopHookServer?.()
+  })()
+    .catch((err) => console.error('[quit] closing down failed', err))
+    .finally(() => {
+      closed = true
+    })
+  return closing
+}
+
+/** A failed install leaves the app closed down; it starts again as it was. */
+const INSTALL_WAIT_MS = 10_000
+
+/**
+ * Install the update and start again (HCS-22). The app closes down first: on
+ * Linux the updater starts the new version before this one is gone, and it
+ * needs the instance lock and the hook port.
+ */
+async function restartToUpdate(): Promise<void> {
+  await closeDown()
+  app.releaseSingleInstanceLock()
+  updates?.installAndRestart()
+  setTimeout(() => {
+    app.relaunch()
+    app.quit()
+  }, INSTALL_WAIT_MS).unref()
+}
+
+/**
+ * True while the will-quit guard below holds a quit back to close down. That
+ * emission is cancelled and re-raised by `app.quit()` afterwards, so every other
+ * will-quit handler skips it and runs once, on the quit that goes through.
  */
 let quitDeferred = false
-let ptyHostDraining = false
 
 /** Register a will-quit handler that runs once per quit (see `quitDeferred`). */
 function onWillQuit(fn: () => void): void {
@@ -343,20 +434,15 @@ function onWillQuit(fn: () => void): void {
 }
 
 // Registered before whenReady so it runs ahead of every other will-quit
-// handler. Quit paths that skip window-all-closed (`app.quit()` from the
-// updater) still let the host kill every PTY before main goes away
-// (PTYH-17, PTYH-18, PTYH-19): node-pty's kill runs only inside the host.
+// handler. Quit paths that skip window-all-closed still end every terminal
+// before main goes away (PTYH-17, PTYH-18, PTYH-19).
 app.on('will-quit', (event) => {
-  quitDeferred = ptyHostDraining || (ptyHost?.alive ?? false)
+  quitDeferred = sessionHost !== null && !closed
   if (!quitDeferred) return
   event.preventDefault()
-  if (ptyHostDraining) return
-  ptyHostDraining = true
-  sessionManager?.killAll()
-  void ptyHost!.shutdown(PTY_HOST_SHUTDOWN_MS).finally(() => {
-    ptyHostDraining = false
-    app.quit()
-  })
+  // In a turn of its own: inside this event Electron still counts as quitting and
+  // ignores another quit, and letting go of herdr-core takes no time at all.
+  void closeDown().then(() => setImmediate(() => app.quit()))
 })
 
 // This method will be called when Electron has finished
@@ -380,10 +466,38 @@ app.whenReady().then(() => {
   })
   onWillQuit(stopLoopDelayLog)
 
-  // Forked now, before the first spawn, so opening a session does not also pay
-  // the host's start-up (spec Assumptions: PTY host start time).
-  ptyHost = new PtyHostClient({ fork: forkPtyHost, log: console.error })
-  ptyHost.start()
+  // Reached now, before the first spawn, so opening a session does not also pay
+  // for herdr-core's start-up, or the PTY host's when herdr-core cannot run here.
+  const userData = app.getPath('userData')
+  const hcSession = hcSessionName(userData)
+  const dataDir = localDataDir({ userData, home: homedir(), env: process.env })
+  const hcShell = (build: HcBuild): ReturnType<typeof createHcShell> =>
+    createHcShell({ build, session: hcSession, dataDir })
+  let hcBuild: HcBuild | null = null
+  const host = new SessionHost({
+    startHc: async (onUnavailable) => {
+      const build = await installHc({ bundleDir: bundledHcDir(), dataDir })
+      hcBuild = build
+      removeOldBuilds = () => removeOtherBuilds(dataDir, build.version)
+      return HcPort.start({
+        shell: hcShell(build),
+        shipped: build.version,
+        log: (line, err) => console.error(line, err ?? ''),
+        onUnavailable
+      })
+    },
+    fallback: new PtyHostClient({ fork: forkPtyHost, log: console.error }),
+    endLeftovers: async () => {
+      if (hcBuild) await hcShell(hcBuild).sweep()
+      else if (process.platform === 'linux') await sweepProcesses({ HC_SESSION: hcSession })
+    },
+    log: (line) => console.error(line),
+    onStatus: (status) => {
+      if (mainWindow) emit(mainWindow.webContents, 'host:status', status)
+    }
+  })
+  sessionHost = host
+  handle('host:get-status', () => host.status)
 
   // Set app user model id for windows. Derive it from the packaged identity so the
   // nightly build (a distinct app name) groups separately from stable on the taskbar.
@@ -570,6 +684,7 @@ app.whenReady().then(() => {
   handle('shortcuts:launch', ({ tool, path }) => launcher.launch(tool, path))
 
   const linkOpener = new LinkOpener({
+    platform: process.platform,
     homedir,
     stat,
     openPath: (path) => shell.openPath(path),
@@ -587,6 +702,49 @@ app.whenReady().then(() => {
   handle('links:openUrl', ({ url }) => linkOpener.openUrl(url))
   handle('links:openPath', ({ cwd, pathText }) => linkOpener.openPath(cwd, pathText))
   handle('links:openFileUrl', ({ url }) => linkOpener.openFileUrl(url))
+  // The file panel (file-panel S1): what a Ctrl+click points at, and the read
+  // of any absolute path, beside the worktree-bound `files:read` (door 1).
+  handle('links:target', (request) =>
+    panelTargetOf(
+      {
+        platform: process.platform,
+        homedir,
+        stat,
+        realpath: (path) => realpath(path),
+        readHead: async (path, bytes) => {
+          const handle = await open(path, 'r')
+          try {
+            const buffer = Buffer.alloc(bytes)
+            const { bytesRead } = await handle.read(buffer, 0, bytes, 0)
+            return buffer.subarray(0, bytesRead)
+          } finally {
+            await handle.close()
+          }
+        }
+      },
+      request
+    )
+  )
+  handle('panel:read', ({ path }) => readAbsoluteForView(path))
+  handle('panel:reveal', async ({ path }) => {
+    try {
+      await stat(path)
+    } catch {
+      return { ok: false, error: `${path} no longer exists` }
+    }
+    shell.showItemInFolder(path)
+    return { ok: true }
+  })
+  // The panel's active tab follows the disk (file-panel-watch): one file at a time.
+  const panelWatcher = new PanelWatcher({
+    schedule: timerScheduler,
+    look: fileVersion,
+    emit: (event) => {
+      if (mainWindow) emit(mainWindow.webContents, 'panel:changed', event)
+    }
+  })
+  handle('panel:watch', ({ path }) => panelWatcher.select(path))
+  onWillQuit(() => void panelWatcher.select(null))
 
   const adoGateway = new AdoGateway()
   const taskBoard = new TaskBoard(configStore, adoGateway)
@@ -745,6 +903,19 @@ app.whenReady().then(() => {
   setInterval(() => tracker.heartbeat(), 60_000).unref()
   powerMonitor.on('suspend', () => tracker.suspend())
   powerMonitor.on('resume', () => tracker.resumeFromSuspend())
+  // The system is shutting down (Linux and macOS; Windows tells the window):
+  // hold it back just long enough to stop the sessions (HCS-20).
+  powerMonitor.on('shutdown', (event?: { preventDefault(): void }) => {
+    event?.preventDefault()
+    residency.onSessionEnd()
+  })
+  // Registered this late because Electron installs its own handlers at start-up,
+  // which quit as if the user had chosen to.
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    process.on(signal, () => {
+      void loginSessionClosing().then((closing) => residency.onSignal(closing))
+    })
+  }
   // lock-screen / unlock-screen are deliberately not subscribed (TIME-08).
 
   // The overlay exists only on the Windows taskbar, and a gone window has none (TBDT-05).
@@ -770,35 +941,35 @@ app.whenReady().then(() => {
     emit: emitToWindow
   })
 
-  // Claude Code activity hooks (AD-019). The loopback server takes a moment to
-  // bind, so `settingsPath` starts null and is filled once it is listening;
-  // SessionManager reads it per spawn, and a null means the session launches
-  // exactly as it did before the feature (ACTV-29).
-  // SPEC_DEVIATION: design.md says the server starts *before* SessionManager is
-  // constructed.
-  // Reason: `app.whenReady().then()` is synchronous here, and making the whole
-  // block async to await one bind would reorder every other handler's
-  // registration. A session spawned in the first milliseconds simply reports no
-  // activity, which is the documented degrade path.
+  // Claude Code activity hooks (AD-019). `settingsPath` starts null and is
+  // filled once the server listens, which it does after the running sessions are
+  // back (below); a session is only started after that. If the server cannot
+  // start, sessions launch without reporting activity (ACTV-29).
   const hookServer = createActivityHookServer()
   stopHookServer = () => hookServer.stop()
   const activityHooks: ActivityHooks = {
     settingsPath: null,
     taskUrl: null,
+    port: null,
     register: (token, sessionId) => hookServer.register(token, sessionId),
     revoke: (token) => hookServer.revoke(token)
   }
-  hookServer
-    .start()
-    .then(({ url, taskUrl }) => {
-      // Rewritten every launch: the port is ephemeral.
-      const settingsPath = join(app.getPath('userData'), 'agent-hooks', 'claude-settings.json')
-      mkdirSync(join(app.getPath('userData'), 'agent-hooks'), { recursive: true })
-      writeFileSync(settingsPath, JSON.stringify(buildClaudeHookSettings(url), null, 2), 'utf8')
-      activityHooks.settingsPath = settingsPath
-      activityHooks.taskUrl = taskUrl
+  const hooksDir = join(userData, 'agent-hooks')
+  const startHooks = (): Promise<void> =>
+    startOnProfilePort((port) => hookServer.start(port), {
+      store: createHookPortStore(hooksDir),
+      log: (line) => console.error(line)
     })
-    .catch((err) => console.error('[activity-hooks] server did not start', err))
+      .then(({ url, taskUrl, port }) => {
+        // Rewritten every launch: the port may have changed.
+        const settingsPath = join(hooksDir, 'claude-settings.json')
+        mkdirSync(hooksDir, { recursive: true })
+        writeFileSync(settingsPath, JSON.stringify(buildClaudeHookSettings(url), null, 2), 'utf8')
+        activityHooks.settingsPath = settingsPath
+        activityHooks.taskUrl = taskUrl
+        activityHooks.port = port
+      })
+      .catch((err) => console.error('[activity-hooks] server did not start', err))
 
   // Resolve the `claude` binary (WF3-23): the first PATH hit, else the optional
   // `agent.claudePath` config override, else throw so the step fails clearly
@@ -832,8 +1003,10 @@ app.whenReady().then(() => {
     log: (msg) => console.error(msg)
   })
   sessionManager = new SessionManager({
-    port: ptyHost,
+    port: host,
     config: configStore,
+    shell: () => hostShell(process.platform, configStore.get().ui.defaultShell, process.env),
+    readTurn,
     emit: emitToWindow,
     fsExists: existsSync,
     lifecycle: tracker,
@@ -865,8 +1038,30 @@ app.whenReady().then(() => {
     void runLinkedPin(task, linkedPin)
   })
   namePoller.onListing((names) => sessions.applyNames(names))
-  handle('sessions:list', () => sessions.list())
+  // Nothing about sessions is answered before the ones still running are back, so
+  // the rail never shows one as stopped and Respawn cannot start a second agent
+  // beside it (design D11). The hook server starts after them, so no hook finds
+  // its session missing; what starts an agent waits for its port.
+  const sessionsReady = host.ready
+    .then((terminals) => sessions.recover(terminals))
+    .catch((err) => console.error('[sessions] recovering failed', err))
+    .then(() => {
+      recoveryDone = true
+    })
+  recovered = sessionsReady
+  const canSpawn = sessionsReady.then(startHooks)
+  const TRANSCRIPT_POLL_MS = 5000
+  setInterval(() => {
+    sessions
+      .followTranscripts()
+      .catch((err) => console.error('[sessions] reading transcripts failed', err))
+  }, TRANSCRIPT_POLL_MS).unref()
+  handle('sessions:list', async () => {
+    await sessionsReady
+    return sessions.list()
+  })
   handle('sessions:spawn', async ({ agentName, cwd, adhocCommand, task, prompt }) => {
+    await canSpawn
     const view = await sessions.spawn(agentName, cwd, adhocCommand, task, prompt)
     void runLinkedPin(task, linkedPin)
     return view
@@ -876,7 +1071,7 @@ app.whenReady().then(() => {
   // (WRFT-05) — which is what lets a worktree removal start without racing
   // handles the agent's children still hold.
   handle('sessions:stop', ({ id }) => sessions.stop(id))
-  handle('sessions:respawn', ({ id }) => sessions.respawn(id))
+  handle('sessions:respawn', ({ id }) => canSpawn.then(() => sessions.respawn(id)))
   handle('sessions:rename', ({ id, title }) => sessions.rename(id, title))
   // Persist first, then the tracker closes and opens through the lifecycle (HTSK-12).
   handle('sessions:set-task', ({ id, task }) => {
@@ -884,8 +1079,8 @@ app.whenReady().then(() => {
     void runLinkedPin(task, linkedPin)
     return view
   })
-  handle('sessions:duplicate', ({ id }) => sessions.duplicate(id))
-  handle('sessions:fork', ({ id }) => sessions.fork(id))
+  handle('sessions:duplicate', ({ id }) => canSpawn.then(() => sessions.duplicate(id)))
+  handle('sessions:fork', ({ id }) => canSpawn.then(() => sessions.fork(id)))
   handle('sessions:remove', ({ id }) => sessions.remove(id))
   handle('sessions:attach', ({ id }) => sessions.attach(id))
   handle('sessions:detach', ({ id }) => sessions.detach(id))
@@ -960,22 +1155,30 @@ app.whenReady().then(() => {
 
   // Silent auto-update. Inert under `electron-vite dev` unless PLAYGROUND_FORCE_UPDATE=1
   // opts into the real GitHub feed via dev-app-update.yml (local update-flow testing).
-  new UpdateService({
+  updates = new UpdateService({
     updater: autoUpdater,
     isPackaged: app.isPackaged,
     forceDev: process.env.PLAYGROUND_FORCE_UPDATE === '1',
+    // A .deb asks for the administrator's password, so only "Restart to update"
+    // installs it. An AppImage replaces its own file.
+    installOnQuit: process.platform !== 'linux' || !!process.env.APPIMAGE,
     // Keep the UX silent (no dialogs) but surface failures to the log so CI-shipped
     // builds are diagnosable in the field.
-    log: (msg, err) => console.error(`[update] ${msg}`, err ?? '')
-  }).start()
+    log: (msg, err) => console.error(`[update] ${msg}`, err ?? ''),
+    onDownloaded: () => {
+      residency.onUpdateReady()
+      showTrayMenu()
+    }
+  })
+  updates.start()
 
   createWindow()
 
-  // The way back to a hidden window, and the only Quit (TRAY-01, TRAY-04, TRAY-05).
+  // The way back to a hidden window, and out of the app (TRAY-01, TRAY-04, TRAY-05).
   tray = new Tray(nativeImage.createFromPath(icon).resize({ width: 16, height: 16 }))
   tray.setToolTip('Playground')
   tray.on('click', () => residency.reveal())
-  tray.setContextMenu(Menu.buildFromTemplate(residency.menuTemplate()))
+  showTrayMenu()
   onWillQuit(() => tray?.destroy()) // TRAY-16
 
   app.on('activate', function () {
@@ -989,20 +1192,10 @@ app.whenReady().then(() => {
 // for applications and their menu bar to stay active until the user quits
 // explicitly with Cmd + Q.
 app.on('window-all-closed', () => {
-  // PTYs die on quit — no daemon (PRD Out of Scope). Kill every live session
-  // so no orphaned shell/agent survives the window closing.
-  sessionManager?.killAll()
-  // Then let the host run node-pty's own kill for every PTY and exit, or kill it
-  // at the deadline, before main goes away (PTYH-17, PTYH-18).
-  void (ptyHost?.shutdown(PTY_HOST_SHUTDOWN_MS) ?? Promise.resolve()).then(() => {
-    // After killAll: its synchronous finalize already ended each run, so this only
-    // closes whatever is still open, at the quit instant (TIME-09).
-    timeTracker?.closeAll()
-    namePoller?.dispose()
-    stopHookServer?.().catch((err) => console.error('[activity-hooks] stop failed', err))
-    if (process.platform !== 'darwin') {
-      app.quit()
-    }
+  // A window only closes on a quit; end the sessions, or let go of them, before
+  // main goes away (design D5).
+  void closeDown().then(() => {
+    if (process.platform !== 'darwin') app.quit()
   })
 })
 
