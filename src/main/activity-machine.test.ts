@@ -355,6 +355,40 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
     })
   })
 
+  describe('a watched artifact (ASUB-19)', () => {
+    /** As Claude Code 2.1.358 lists it, with a fictitious address. */
+    const watch = {
+      id: 'watch-1',
+      type: 'monitor',
+      status: 'running',
+      description: 'live updates for artifact https://claude.ai/artifact/EXAMPLE (watch requested)'
+    }
+    const stopListing = (...tasks: unknown[]): MachineState | null =>
+      drive(event('UserPromptSubmit'), event('Stop', { background_tasks: tasks }))
+    const idle = event('Notification', { notification_type: 'idle_prompt' })
+
+    it('ends the turn when the watch is all that is left', () => {
+      const stopped = stopListing(watch)
+      expect(stopped?.view).toEqual({ state: 'waiting', subagents: 0 })
+      expect(applyHookEvent(stopped, idle)?.view.state).toBe('waiting')
+    })
+
+    it.each([
+      ['a shell', { id: 'b1', type: 'shell', status: 'running', description: 'npm test' }],
+      ['a subagent', { id: 'sub-1', type: 'subagent', status: 'running', description: 'Review' }],
+      ['a monitor', { id: 'm1', type: 'monitor', status: 'running', description: 'watch CI' }],
+      ['a monitor without a description', { id: 'm2', type: 'monitor', status: 'running' }]
+    ])('stays working while %s runs beside the watch', (_name, task) => {
+      const stopped = stopListing(watch, task)
+      expect(stopped?.view.state).toBe('working')
+      expect(applyHookEvent(stopped, idle)?.view.state).toBe('working')
+    })
+
+    it('goes by the type too, not only by the words', () => {
+      expect(stopListing({ ...watch, type: 'shell' })?.view.state).toBe('working')
+    })
+  })
+
   describe('results owed by stopped subagents', () => {
     /** A background subagent stops; Claude Code still lists it in its own SubagentStop. */
     const stopOwing = (id: string): Record<string, unknown> =>
