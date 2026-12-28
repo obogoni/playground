@@ -25,6 +25,22 @@ export type ActivityState =
   | 'compacting'
   | 'exited'
 
+/** One live subagent of a session, as its hooks describe it. */
+export interface SubagentActivity {
+  /** The `agent_id` the hooks report. */
+  id: string
+  /** The `agent_type` the hooks report, e.g. `Explore`. */
+  type?: string
+  /** Tool this subagent is running, or the one it awaits approval for. */
+  tool?: string
+  /** When the subagent started, in milliseconds. */
+  startedAt: number
+  /** The task's `description`, known once the main agent's `Stop` lists the subagent. */
+  label?: string
+  /** `true` only while this subagent is the one asking; absent otherwise. */
+  asking?: true
+}
+
 export interface SessionActivity {
   state: ActivityState
   /** Tool currently running, or the one awaiting approval. */
@@ -33,6 +49,8 @@ export interface SessionActivity {
   subagents: number
   /** The `StopFailure` error type (`rate_limit`, `overloaded`, …); `error` only. */
   error?: string
+  /** The live subagents, in the order they started. Absent when none is live. */
+  liveSubagents?: SubagentActivity[]
 }
 
 /** Persisted across restarts; the PTY itself never survives, so on load every

@@ -1142,7 +1142,12 @@ describe('SessionManager activity hooks', () => {
     manager.handleHookEvent(view.id, hookEvent('PreToolUse', { tool_name: 'Bash' }))
     manager.handleHookEvent(view.id, hookEvent('SubagentStart', { agent_id: 'a1' }))
 
-    expect(manager.list()[0].activity).toEqual({ state: 'working', tool: 'Bash', subagents: 1 })
+    expect(manager.list()[0].activity).toEqual({
+      state: 'working',
+      tool: 'Bash',
+      subagents: 1,
+      liveSubagents: [{ id: 'a1', startedAt: expect.any(Number) }]
+    })
     for (const session of config.get().sessions) {
       expect(session).not.toHaveProperty('activity')
     }

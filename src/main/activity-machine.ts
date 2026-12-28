@@ -1,7 +1,9 @@
 /**
  * Folds Claude Code's lifecycle-hook events into what a session's agent is
- * doing (AD-019). Pure: no I/O, no timers, no clock — the spec's Transition
- * Table is the whole contract, and every row is a unit test.
+ * doing (AD-019). Pure: no I/O and no timers. The event's time is a parameter
+ * (`Date.now()` only as its default), so every row is a unit test with a fixed
+ * clock. The spec's Transition Table is the whole contract, and every row is a
+ * unit test.
  *
  * Two rules shape everything here:
  *
@@ -13,12 +15,19 @@
  *    nothing (documented); the transcript tells it ({@link applyInterrupt}).
  */
 
-import type { ActivityState, SessionActivity } from '../shared/config'
+import { isDeepStrictEqual } from 'node:util'
+import type { ActivityState, SessionActivity, SubagentActivity } from '../shared/config'
+
+/** A live subagent as the machine keeps it; `asking` is derived from `askedBy`. */
+type LiveSubagent = Omit<SubagentActivity, 'asking'>
 
 export interface MachineState {
   view: SessionActivity
-  /** Live subagents by the `agent_id` the hooks report; the count is its size. */
-  subagentIds: string[]
+  /**
+   * The live subagents, in the order they started; their count is `view.subagents`.
+   * `asking` is not kept here: {@link showSubagents} derives it from `askedBy`.
+   */
+  subagents: LiveSubagent[]
   /** State to restore when the compaction that interrupted it finishes. */
   beforeCompact?: ActivityState
   /**
@@ -55,6 +64,7 @@ interface BackgroundTask {
   id: string
   type: string
   description?: unknown
+  agent_type?: unknown
 }
 
 /**
@@ -82,6 +92,11 @@ const CONTINUING_END_REASONS = ['clear', 'resume']
 function str(payload: Record<string, unknown>, key: string): string | undefined {
   const value = payload[key]
   return typeof value === 'string' ? value : undefined
+}
+
+/** A non-empty string, or `undefined`: an empty text counts as absent. */
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined
 }
 
 function backgroundTasks(payload: Record<string, unknown>): BackgroundTask[] | undefined {
@@ -114,48 +129,99 @@ function to(
   next: ActivityState,
   detail: { tool?: string; error?: string } = {}
 ): MachineState {
-  const subagentIds = state?.subagentIds ?? []
+  const subagents = state?.subagents ?? []
   return {
     ...state,
     view: {
       state: next,
-      subagents: subagentIds.length,
+      subagents: subagents.length,
       ...(detail.tool ? { tool: detail.tool } : {}),
       ...(detail.error ? { error: detail.error } : {})
     },
-    subagentIds
+    subagents
   }
 }
 
-/** Same state and detail, with a different subagent set. */
-function withSubagents(state: MachineState, subagentIds: string[]): MachineState {
+/** Same state and detail, with a different subagent list. */
+function withSubagents(state: MachineState, subagents: LiveSubagent[]): MachineState {
   return {
     ...state,
-    view: { ...state.view, subagents: subagentIds.length },
-    subagentIds
+    view: { ...state.view, subagents: subagents.length },
+    subagents
+  }
+}
+
+/**
+ * The only place that writes the subagent list into the `view`, so it stays
+ * right even when {@link attribute} keeps the view from before a question
+ * (ASUB-07). A list with no entries leaves the field out.
+ */
+function showSubagents(state: MachineState): MachineState {
+  const view = { ...state.view }
+  if (state.subagents.length === 0) {
+    delete view.liveSubagents
+  } else {
+    view.liveSubagents = state.subagents.map((entry) =>
+      state.askedBy?.includes(entry.id) ? { ...entry, asking: true as const } : { ...entry }
+    )
+  }
+  return { ...state, view }
+}
+
+/**
+ * A subagent's own tool event sets or clears the tool on its entry only, and
+ * never on the main agent's view. `Elicitation` leaves the tool alone: its
+ * question comes from a tool that is still running.
+ */
+function withSubagentTool(
+  state: MachineState,
+  event: string,
+  sender: string,
+  payload: Record<string, unknown>
+): MachineState {
+  const sets = event === 'PreToolUse' || event === 'PermissionRequest'
+  const clears = event === 'PostToolUse' || event === 'PostToolUseFailure'
+  if ((!sets && !clears) || !state.subagents.some((entry) => entry.id === sender)) return state
+  const tool = text(payload.tool_name)
+  return {
+    ...state,
+    subagents: state.subagents.map((entry) => {
+      if (entry.id !== sender) return entry
+      const copy = { ...entry }
+      if (clears || tool === undefined) delete copy.tool
+      else copy.tool = tool
+      return copy
+    })
   }
 }
 
 export function applyHookEvent(
   state: MachineState | null,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  now: number = Date.now()
 ): MachineState | null {
   const event = str(payload, 'hook_event_name')
   if (event === undefined) return state
   const sender = str(payload, 'agent_id') ?? MAIN
   // Claude Code's side agents (prompt suggestion, session recap) run tools with
   // an agent_id that never started as a subagent; they are not the session's work.
-  if (TOOL_EVENTS.includes(event) && sender !== MAIN && !state?.subagentIds.includes(sender)) {
+  if (
+    TOOL_EVENTS.includes(event) &&
+    sender !== MAIN &&
+    !state?.subagents.some((entry) => entry.id === sender)
+  ) {
     return state
   }
-  const next = applyEvent(state, event, payload)
+  const next = applyEvent(state, event, payload, now)
   const acted =
     next !== null &&
     sender === MAIN &&
     (event === 'UserPromptSubmit' || TOOL_EVENTS.includes(event))
       ? { ...next, mainStopped: false }
       : next
-  return attribute(state, acted, event, sender)
+  const result = attribute(state, acted, event, sender)
+  if (result === null || result === state) return result
+  return showSubagents(withSubagentTool(result, event, sender, payload))
 }
 
 function isBlocked(state: MachineState | null): boolean {
@@ -206,13 +272,14 @@ function stillBusy(state: MachineState): boolean {
 function backgroundBusy(state: MachineState | null): boolean {
   return state?.background !== undefined
     ? state.background.length > 0
-    : (state?.subagentIds.length ?? 0) > 0
+    : (state?.subagents.length ?? 0) > 0
 }
 
 function applyEvent(
   state: MachineState | null,
   event: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  now: number
 ): MachineState | null {
   switch (event) {
     case 'SessionStart':
@@ -236,7 +303,7 @@ function applyEvent(
     case 'Elicitation':
       return to(state, 'needs-input')
     case 'Stop':
-      return applyStop(state, backgroundTasks(payload))
+      return applyStop(state, backgroundTasks(payload), now)
     case 'StopFailure':
       return to(state, 'error', { error: str(payload, 'error') })
     case 'Notification':
@@ -248,7 +315,7 @@ function applyEvent(
       // cheap error (a stale "your turn" is the expensive one).
       return to(state, state?.beforeCompact ?? 'working')
     case 'SubagentStart':
-      return applySubagent(state, str(payload, 'agent_id'), 'start')
+      return startSubagent(state, str(payload, 'agent_id'), text(payload.agent_type), now)
     case 'SubagentStop':
       return applySubagentStop(state, payload)
     case 'SessionEnd':
@@ -279,16 +346,42 @@ function applyNotification(
  * subagents, so it replaces the counted set (ASUB-17). A `Stop` without the
  * list — an older Claude Code — falls back to the counted subagents (ASUB-16).
  */
-function applyStop(state: MachineState | null, tasks: BackgroundTask[] | undefined): MachineState {
+function applyStop(
+  state: MachineState | null,
+  tasks: BackgroundTask[] | undefined,
+  now: number
+): MachineState {
   const owing = (state?.owed ?? []).length > 0
   if (tasks === undefined) {
-    const busy = owing || (state?.subagentIds.length ?? 0) > 0
+    const busy = owing || (state?.subagents.length ?? 0) > 0
     return { ...to(state, busy ? 'working' : 'waiting'), background: undefined, mainStopped: true }
   }
   const background = tasks.filter((task) => !isArtifactWatch(task)).map((task) => task.id)
-  const subagentIds = tasks.filter((task) => task.type === 'subagent').map((task) => task.id)
+  const cited = tasks.filter((task) => task.type === 'subagent')
+  const current = state?.subagents ?? []
+  // Those already live keep their order and their start; the newly cited join at the end.
+  const kept = current
+    .filter((entry) => cited.some((task) => task.id === entry.id))
+    .map((entry) => describedBy(entry, cited.find((task) => task.id === entry.id)!))
+  const added = cited
+    .filter((task) => !current.some((entry) => entry.id === task.id))
+    .map((task) => describedBy({ id: task.id, startedAt: now }, task))
   const next = to(state, owing || background.length > 0 ? 'working' : 'waiting')
-  return { ...withSubagents(next, subagentIds), background, mainStopped: true }
+  return { ...withSubagents(next, [...kept, ...added]), background, mainStopped: true }
+}
+
+/**
+ * The task's description becomes the label, and a missing type takes the task's
+ * `agent_type`. A description that is absent or empty keeps the label known so far.
+ */
+function describedBy(entry: LiveSubagent, task: BackgroundTask): LiveSubagent {
+  const type = entry.type ?? text(task.agent_type)
+  const label = text(task.description) ?? entry.label
+  return {
+    ...entry,
+    ...(type ? { type } : {}),
+    ...(label ? { label } : {})
+  }
 }
 
 /**
@@ -302,7 +395,7 @@ function applySubagentStop(
   payload: Record<string, unknown>
 ): MachineState | null {
   const agentId = str(payload, 'agent_id')
-  const next = applySubagent(state, agentId, 'stop')
+  const next = stopSubagent(state, agentId)
   if (next === null || agentId === undefined) return next
   const listed = backgroundTasks(payload)?.some(
     (task) => task.id === agentId && task.type === 'subagent'
@@ -329,22 +422,30 @@ function applyIdlePrompt(state: MachineState | null): MachineState | null {
   return backgroundBusy(state) ? state : { ...withSubagents(to(state, 'waiting'), []), owed: [] }
 }
 
-function applySubagent(
+/** A subagent starting: added to the end of the list, unless it is already there. */
+function startSubagent(
   state: MachineState | null,
   agentId: string | undefined,
-  edge: 'start' | 'stop'
+  type: string | undefined,
+  now: number
 ): MachineState | null {
   if (state === null || agentId === undefined) return state
-  const held = state.subagentIds.includes(agentId)
-  if (edge === 'start') {
-    return held ? state : withSubagents(state, [...state.subagentIds, agentId])
-  }
-  return held
-    ? withSubagents(
-        state,
-        state.subagentIds.filter((id) => id !== agentId)
-      )
-    : state
+  if (state.subagents.some((entry) => entry.id === agentId)) return state
+  const entry: LiveSubagent = { id: agentId, ...(type ? { type } : {}), startedAt: now }
+  return withSubagents(state, [...state.subagents, entry])
+}
+
+/** A subagent stopping: it leaves the list; one not in the list changes nothing. */
+function stopSubagent(
+  state: MachineState | null,
+  agentId: string | undefined
+): MachineState | null {
+  if (state === null || agentId === undefined) return state
+  if (!state.subagents.some((entry) => entry.id === agentId)) return state
+  return withSubagents(
+    state,
+    state.subagents.filter((entry) => entry.id !== agentId)
+  )
 }
 
 /**
@@ -355,7 +456,7 @@ function applySubagent(
 export function applyKeystroke(state: MachineState | null): MachineState | null {
   if (state === null) return state
   const blocked = state.view.state === 'needs-approval' || state.view.state === 'needs-input'
-  return blocked ? withoutAskers(to(state, 'working')) : state
+  return blocked ? showSubagents(withoutAskers(to(state, 'working'))) : state
 }
 
 /**
@@ -366,15 +467,21 @@ export function applyKeystroke(state: MachineState | null): MachineState | null 
  */
 export function applyInterrupt(state: MachineState | null): MachineState | null {
   if (state?.view.state !== 'working' || state.mainStopped) return state
-  if ((state.background ?? []).length > 0) return { ...to(state, 'working'), mainStopped: true }
-  return { ...withSubagents(to(state, 'waiting'), []), owed: [], mainStopped: true }
+  if ((state.background ?? []).length > 0) {
+    return showSubagents({ ...to(state, 'working'), mainStopped: true })
+  }
+  return showSubagents({ ...withSubagents(to(state, 'waiting'), []), owed: [], mainStopped: true })
 }
 
 /** Whether two views would render identically — the ACTV-06 emit gate. */
 export function sameView(a: SessionActivity | null, b: SessionActivity | null): boolean {
   if (a === null || b === null) return a === b
   return (
-    a.state === b.state && a.tool === b.tool && a.subagents === b.subagents && a.error === b.error
+    a.state === b.state &&
+    a.tool === b.tool &&
+    a.subagents === b.subagents &&
+    a.error === b.error &&
+    isDeepStrictEqual(a.liveSubagents, b.liveSubagents)
   )
 }
 
