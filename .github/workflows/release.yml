@@ -1,7 +1,7 @@
 name: Release
 
 # Pushing a vX.Y.Z tag is the single act that gates, builds, and publishes an
-# installable stable Windows binary to GitHub Releases (RLCD-01).
+# installable stable Windows and Linux binaries to GitHub Releases (RLCD-01, AD-076).
 #
 # Stable-only: `!v*-*` excludes every semver pre-release (those always carry a
 # hyphen, e.g. nightly's v0.1.0-alpha.N), so the nightly per-build tags never
@@ -58,12 +58,54 @@ jobs:
           # CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
         run: npx electron-builder --win --publish always
 
-      # electron-builder uploads the installer + latest.yml to a draft release for
-      # the tag; publish it with auto-generated notes from merged PRs (RLCD-12).
+  # After Windows, not beside it: both upload to the tag's draft release, and two
+  # at once could each create one. The oldest Ubuntu runner, for its glibc.
+  linux:
+    needs: release
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Quality gate
+        run: npm run typecheck && npm run lint && npm test
+
+      - name: Stamp version from tag
+        run: npx tsx scripts/stamp-version.ts --mode=stable
+
+      - name: Fetch herdr-core
+        run: npm run hc:fetch
+
+      - name: Build app bundle
+        run: npx electron-vite build
+
+      - name: Build and publish (stable, latest channel)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --linux --publish always
+
+  # The release stays a draft until both systems are in it.
+  publish:
+    needs: [release, linux]
+    runs-on: ubuntu-latest
+    steps:
+      # electron-builder uploads the installers + latest.yml and latest-linux.yml to
+      # a draft release for the tag; publish it with auto-generated notes from
+      # merged PRs (RLCD-12).
       - name: Publish release with generated notes
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
             -f tag_name="${GITHUB_REF_NAME}" --jq .body > notes.md

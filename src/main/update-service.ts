@@ -30,6 +30,8 @@ export interface UpdateServiceOptions {
   scheduler?: Scheduler // default: wraps global setInterval
   checkIntervalMs?: number // default: 4h
   log?: (msg: string, err?: unknown) => void
+  /** Whether a quit installs a downloaded update; default true. */
+  installOnQuit?: boolean
   /** An update is downloaded and can be installed (HCS-21). */
   onDownloaded?: () => void
 }
@@ -50,6 +52,7 @@ export class UpdateService {
   private readonly scheduler: Scheduler
   private readonly checkIntervalMs: number
   private readonly log: (msg: string, err?: unknown) => void
+  private readonly installOnQuit: boolean
   private readonly onDownloaded: () => void
 
   constructor(opts: UpdateServiceOptions) {
@@ -59,6 +62,7 @@ export class UpdateService {
     this.scheduler = opts.scheduler ?? defaultScheduler
     this.checkIntervalMs = opts.checkIntervalMs ?? FOUR_HOURS_MS
     this.log = opts.log ?? (() => {})
+    this.installOnQuit = opts.installOnQuit ?? true
     this.onDownloaded = opts.onDownloaded ?? (() => {})
   }
 
@@ -69,7 +73,7 @@ export class UpdateService {
     if (this.forceDev) this.updater.forceDevUpdateConfig = true
 
     this.updater.autoDownload = true
-    this.updater.autoInstallOnAppQuit = true
+    this.updater.autoInstallOnAppQuit = this.installOnQuit
     // Channel is intentionally never assigned — the channel baked into app-update.yml wins.
 
     this.updater.on('error', (err) => this.log('auto-update error', err))

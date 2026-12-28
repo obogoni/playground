@@ -1159,6 +1159,9 @@ app.whenReady().then(() => {
     updater: autoUpdater,
     isPackaged: app.isPackaged,
     forceDev: process.env.PLAYGROUND_FORCE_UPDATE === '1',
+    // A .deb asks for the administrator's password, so only "Restart to update"
+    // installs it. An AppImage replaces its own file.
+    installOnQuit: process.platform !== 'linux' || !!process.env.APPIMAGE,
     // Keep the UX silent (no dialogs) but surface failures to the log so CI-shipped
     // builds are diagnosable in the field.
     log: (msg, err) => console.error(`[update] ${msg}`, err ?? ''),

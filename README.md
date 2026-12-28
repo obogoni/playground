@@ -175,7 +175,7 @@ npm run typecheck  # type-check main + renderer
 npm run lint       # eslint
 npm run format     # prettier
 npm run build:win  # production build + Windows installer
-npm run build:linux  # AppImage
+npm run build:linux  # .deb and AppImage
 ```
 
 Pre-PR gate: `npm run typecheck && npm run lint && npm test`.
