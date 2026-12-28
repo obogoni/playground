@@ -83,6 +83,7 @@ The Claude Code docs were silent on the facts a fix depends on. T1 measured them
 15. WHEN a `UserPromptSubmit` prompt contains `<task-id>{id}</task-id>` THEN the machine SHALL drop the result owed by `{id}`
 16. WHERE a main-agent `Stop` carries no `background_tasks`, the machine SHALL set `working` WHILE the active subagent set is non-empty and `waiting` otherwise, and `idle_prompt` SHALL decide by the same set
 17. WHEN the main agent's `Stop` carries `background_tasks` THEN the active subagent set SHALL become the ids of its `subagent` entries, and the view's count SHALL equal their number
+19. WHERE a main-agent `Stop` lists a watch on an artifact (`type` `monitor`, `description` starting with `live updates for artifact`), criteria 1, 3 and 5 SHALL treat that entry as absent. Measured on Claude Code 2.1.358: the watch is armed when the session creates an artifact and stays listed at every later `Stop`
 
 **Independent Test**: Replay the captured fan-out sequence; the view is `working` from the first `Stop` to the last, and `waiting` only after the last.
 
@@ -155,8 +156,9 @@ The Claude Code docs were silent on the facts a fix depends on. T1 measured them
 | ASUB-16 | P1: no "your turn" — AC 16 | Verified | Done (T3), verified |
 | ASUB-17 | P1: no "your turn" — AC 17 | Verified | Done (T3), verified |
 | ASUB-18 | P1: question stays — AC 18 | Verified | Done (T5), verified |
+| ASUB-19 | P1: no "your turn" — AC 19 | Added after the feature shipped | Done, unit tests |
 
-**Coverage:** 18 total, 16 mapped to tasks, 2 N/A by T1's finding, 0 unmapped. All 16 verified: `validation.md`, PASS, 29/29 mutants killed.
+**Coverage:** 18 total, 16 mapped to tasks, 2 N/A by T1's finding, 0 unmapped. All 16 verified: `validation.md`, PASS, 29/29 mutants killed. ASUB-19 was added later and is outside those counts.
 
 ---
 

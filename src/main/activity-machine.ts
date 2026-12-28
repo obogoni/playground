@@ -54,7 +54,15 @@ const RESET_EVENTS = ['SessionStart', 'SessionEnd']
 interface BackgroundTask {
   id: string
   type: string
+  description?: unknown
 }
+
+/**
+ * How Claude Code describes the watch it keeps on an artifact the session
+ * created or opened (measured on 2.1.358). Its type is `monitor`, shared with
+ * monitors the agent runs, so only the description tells it apart.
+ */
+const ARTIFACT_WATCH = /^live updates for artifact\b/
 
 /** Notification types that mean the agent is blocked on the user. */
 const APPROVAL_NOTIFICATIONS = ['permission_prompt']
@@ -85,6 +93,18 @@ function backgroundTasks(payload: Record<string, unknown>): BackgroundTask[] | u
       task !== null &&
       typeof (task as Record<string, unknown>).id === 'string' &&
       typeof (task as Record<string, unknown>).type === 'string'
+  )
+}
+
+/**
+ * A watch on an artifact lasts as long as the session and only listens for
+ * comments and new versions: it is not work the turn is waiting on (ASUB-19).
+ */
+function isArtifactWatch(task: BackgroundTask): boolean {
+  return (
+    task.type === 'monitor' &&
+    typeof task.description === 'string' &&
+    ARTIFACT_WATCH.test(task.description)
   )
 }
 
@@ -254,10 +274,10 @@ function applyNotification(
 /**
  * The main agent ended a turn. Background work it started wakes it again with
  * its result, so the turn is the user's only when its `background_tasks` lists
- * nothing still running, subagents and shells alike (ASUB-01, ASUB-03). The
- * list is also the truth about live subagents, so it replaces the counted set
- * (ASUB-17). A `Stop` without the list — an older Claude Code — falls back to
- * the counted subagents (ASUB-16).
+ * nothing still running, subagents and shells alike (ASUB-01, ASUB-03), an
+ * artifact watch aside (ASUB-19). The list is also the truth about live
+ * subagents, so it replaces the counted set (ASUB-17). A `Stop` without the
+ * list — an older Claude Code — falls back to the counted subagents (ASUB-16).
  */
 function applyStop(state: MachineState | null, tasks: BackgroundTask[] | undefined): MachineState {
   const owing = (state?.owed ?? []).length > 0
@@ -265,7 +285,7 @@ function applyStop(state: MachineState | null, tasks: BackgroundTask[] | undefin
     const busy = owing || (state?.subagentIds.length ?? 0) > 0
     return { ...to(state, busy ? 'working' : 'waiting'), background: undefined, mainStopped: true }
   }
-  const background = tasks.map((task) => task.id)
+  const background = tasks.filter((task) => !isArtifactWatch(task)).map((task) => task.id)
   const subagentIds = tasks.filter((task) => task.type === 'subagent').map((task) => task.id)
   const next = to(state, owing || background.length > 0 ? 'working' : 'waiting')
   return { ...withSubagents(next, subagentIds), background, mainStopped: true }
