@@ -14,6 +14,8 @@ export interface AutoUpdaterPort {
   forceDevUpdateConfig: boolean
   checkForUpdates(): Promise<unknown>
   on(event: 'error', listener: (err: unknown) => void): void
+  on(event: 'update-downloaded', listener: () => void): void
+  quitAndInstall(isSilent: boolean, isForceRunAfter: boolean): void
 }
 
 /** Injectable scheduler so the recurring check is testable with a fake clock. */
@@ -28,6 +30,8 @@ export interface UpdateServiceOptions {
   scheduler?: Scheduler // default: wraps global setInterval
   checkIntervalMs?: number // default: 4h
   log?: (msg: string, err?: unknown) => void
+  /** An update is downloaded and can be installed (HCS-21). */
+  onDownloaded?: () => void
 }
 
 const FOUR_HOURS_MS = 4 * 60 * 60 * 1000
@@ -46,6 +50,7 @@ export class UpdateService {
   private readonly scheduler: Scheduler
   private readonly checkIntervalMs: number
   private readonly log: (msg: string, err?: unknown) => void
+  private readonly onDownloaded: () => void
 
   constructor(opts: UpdateServiceOptions) {
     this.updater = opts.updater
@@ -54,6 +59,7 @@ export class UpdateService {
     this.scheduler = opts.scheduler ?? defaultScheduler
     this.checkIntervalMs = opts.checkIntervalMs ?? FOUR_HOURS_MS
     this.log = opts.log ?? (() => {})
+    this.onDownloaded = opts.onDownloaded ?? (() => {})
   }
 
   start(): void {
@@ -67,9 +73,15 @@ export class UpdateService {
     // Channel is intentionally never assigned — the channel baked into app-update.yml wins.
 
     this.updater.on('error', (err) => this.log('auto-update error', err))
+    this.updater.on('update-downloaded', () => this.onDownloaded())
 
     this.check()
     this.scheduler.every(this.checkIntervalMs, () => this.check())
+  }
+
+  /** Install the downloaded update without showing the installer, and start again (HCS-22). */
+  installAndRestart(): void {
+    this.updater.quitAndInstall(true, true)
   }
 
   private check(): void {

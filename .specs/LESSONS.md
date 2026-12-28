@@ -846,6 +846,42 @@ Seen once or not yet corroborated. Tracked, not trusted.
 - evidence: M6a (src/main/linked-task-pin.ts:19) (testing)
 - last seen: 2026-10-20T14:41:47Z
 
+### L-147 - A sanitizer test must drive the real drawing path with a hostile input, not call the sanitizer itself with its config.
+- signal: `weak_test` · recurrence: 1 feature(s) · scope: `src/renderer/src/lib` · harmful: 0
+- features: markdown-view
+- evidence: C34 / diagram.ts:66 (src/renderer/src/lib)
+- last seen: 2026-12-23T22:03:30Z
+
+### L-148 - Unique heading slugs must skip every slug already handed out, not only count repeats of the same base text.
+- signal: `ac_gap` · recurrence: 1 feature(s) · scope: `src/renderer/src/lib` · harmful: 0
+- features: markdown-view
+- evidence: C35 / markdown-links.ts:38 (src/renderer/src/lib)
+- last seen: 2026-12-23T22:03:30Z
+
+### L-149 - A zoom that keeps the point under the pointer must not clamp the centre; test it zooming out to the floor, not one step in.
+- signal: `ac_gap` · recurrence: 1 feature(s) · scope: `src/renderer/src/lib` · harmful: 0
+- features: markdown-view
+- evidence: C36 / pan-zoom.ts:69 (src/renderer/src/lib)
+- last seen: 2026-12-23T22:03:30Z
+
+### L-150 - A reset test must start from a changed state and drive the reset, not compare the target with a constant.
+- signal: `weak_test` · recurrence: 1 feature(s) · scope: `src/renderer/src/lib` · harmful: 0
+- features: markdown-view
+- evidence: C37 / pan-zoom.test.ts C30 (src/renderer/src/lib)
+- last seen: 2026-12-23T22:03:30Z
+
+### L-151 - Test the decision function the component actually branches on for every case, or prove the component's routing by a walk.
+- signal: `weak_test` · recurrence: 1 feature(s) · scope: `src/renderer/src/components` · harmful: 0
+- features: markdown-view
+- evidence: C38 / FileTabs.tsx:87 (src/renderer/src/components)
+- last seen: 2026-12-23T22:03:30Z
+
+### L-152 - Every clause of a criterion needs a check: a message followed by its source is two obligations.
+- signal: `ac_gap` · recurrence: 1 feature(s) · scope: `src/renderer/src/components` · harmful: 0
+- features: markdown-view
+- evidence: C39 / plan AC 11 (src/renderer/src/components)
+- last seen: 2026-12-23T22:03:30Z
+
 ## Quarantined (failed when applied - ignore)
 
 A confirmed lesson that recurred alongside failure. Kept for the maintainer to review.

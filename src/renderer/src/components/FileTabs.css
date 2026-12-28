@@ -239,6 +239,11 @@
   border-bottom: 1px solid var(--border);
 }
 
+/* markdown-view AC 2: the source switch takes the row's right end. */
+.file-tabs-source-toggle {
+  margin-left: auto;
+}
+
 .file-tabs-launcher {
   display: flex;
   align-items: center;

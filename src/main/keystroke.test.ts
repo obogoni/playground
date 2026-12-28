@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isKeystroke } from './keystroke'
+import { isInterruptKey, isKeystroke } from './keystroke'
 
 const ESC = '\x1b'
 
@@ -42,5 +42,29 @@ describe('isKeystroke', () => {
 
   it('does not count an empty chunk', () => {
     expect(isKeystroke('')).toBe(false)
+  })
+})
+
+describe('isInterruptKey (ACTV-28)', () => {
+  it.each([
+    ['Esc', ESC],
+    ['Ctrl+C', '\x03'],
+    ['Esc in the kitty protocol', `${ESC}[27u`],
+    ['Ctrl+C in the kitty protocol', `${ESC}[99;5u`],
+    ['Esc beside a focus report', `${ESC}[I${ESC}`]
+  ])('takes %s', (_label, data) => {
+    expect(isInterruptKey(data)).toBe(true)
+  })
+
+  it.each([
+    ['an arrow key', `${ESC}[A`],
+    ['Alt+B', `${ESC}b`],
+    ['a letter', 'c'],
+    ['Enter', '\r'],
+    ['a mouse report', `${ESC}[<0;10;20M`],
+    ['the release of Esc', `${ESC}[27;1:3u`],
+    ['nothing', '']
+  ])('does not take %s', (_label, data) => {
+    expect(isInterruptKey(data)).toBe(false)
   })
 })

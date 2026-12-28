@@ -174,6 +174,29 @@ describe('hitTest (LINK-02, LINK-07, LINK-19, LINK-28)', () => {
     expect(provider.hitTest(10, 1)).toEqual({ kind: 'path', pathText: 'src/a.ts', state: 'dir' })
   })
 
+  it('C7 carries the printed line and column on a path hit', async () => {
+    const buffer = makeBuffer(['at src/a.ts:42:7 and src/b.ts:9 here'])
+    const provider = createTerminalLinkProvider({
+      buffer,
+      getCols: () => COLS,
+      ...makeProbe({ 'src/a.ts': 'file', 'src/b.ts': 'file' })
+    })
+    await provideLinks(provider, 1)
+    expect(provider.hitTest(5, 1)).toEqual({
+      kind: 'path',
+      pathText: 'src/a.ts',
+      state: 'file',
+      line: 42,
+      col: 7
+    })
+    expect(provider.hitTest(25, 1)).toEqual({
+      kind: 'path',
+      pathText: 'src/b.ts',
+      state: 'file',
+      line: 9
+    })
+  })
+
   it('returns null for a path already known to be missing (LINK-07)', async () => {
     const buffer = makeBuffer(['edited src/nope.ts'])
     const { probe, calls } = makeProbe({})

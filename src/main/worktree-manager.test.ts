@@ -41,6 +41,9 @@ import {
   worktreeStatus
 } from './worktree-manager'
 
+/** What these need exists only on Windows: its shells, junctions, file locks or paths. */
+const WINDOWS = process.platform === 'win32'
+
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', args, { cwd, encoding: 'utf8' })
 
@@ -240,6 +243,14 @@ describe('worktreeStatus (SCRF-06, SCRF-11)', () => {
     await changedFilesOf(repo)
 
     expect(indexState()).toEqual(before)
+  })
+})
+
+describe('parsePorcelainBlocks — paths (HCS-35)', () => {
+  it('spells them as the platform does', () => {
+    const out = 'worktree /home/u/a b\nHEAD 1234567890\nbranch refs/heads/main\n'
+    expect(parsePorcelainBlocks(out, 'linux')[0].path).toBe('/home/u/a b')
+    expect(parsePorcelainBlocks('worktree C:/r/a\nbare\n', 'win32')[0].path).toBe('C:\\r\\a')
   })
 })
 
@@ -939,28 +950,31 @@ describe('createWorktree — path check (BSLG-25..39)', () => {
     expectLongPaths('false')
   })
 
-  it("returns git's fatal line when core.longpaths is not a boolean (BSLG-39)", async () => {
-    git(repo, 'config', 'core.longpaths', 'maybe')
-    try {
-      const result = await createWorktreeWith({ ...REAL_CREATE_DEPS, pathCheck: win32 })(
-        repo,
-        'user/dev/17-x',
-        'main',
-        IDS,
-        false,
-        undefined
-      )
+  it.skipIf(!WINDOWS)(
+    "returns git's fatal line when core.longpaths is not a boolean (BSLG-39)",
+    async () => {
+      git(repo, 'config', 'core.longpaths', 'maybe')
+      try {
+        const result = await createWorktreeWith({ ...REAL_CREATE_DEPS, pathCheck: win32 })(
+          repo,
+          'user/dev/17-x',
+          'main',
+          IDS,
+          false,
+          undefined
+        )
 
-      expect(result.ok).toBe(false)
-      const prefix = 'fatal: bad boolean config value'
-      expect(result.error?.slice(0, prefix.length)).toBe(prefix)
-      expect(existsSync(worktreePathFor(repo, 'user/dev/17-x', IDS))).toBe(false)
-    } finally {
-      // git refuses to run inside the repository now; reset the value from outside it.
-      git(root, 'config', '--file', join(repo, '.git', 'config'), 'core.longpaths', 'false')
+        expect(result.ok).toBe(false)
+        const prefix = 'fatal: bad boolean config value'
+        expect(result.error?.slice(0, prefix.length)).toBe(prefix)
+        expect(existsSync(worktreePathFor(repo, 'user/dev/17-x', IDS))).toBe(false)
+      } finally {
+        // git refuses to run inside the repository now; reset the value from outside it.
+        git(root, 'config', '--file', join(repo, '.git', 'config'), 'core.longpaths', 'false')
+      }
+      expectLongPaths('false')
     }
-    expectLongPaths('false')
-  })
+  )
 })
 
 describe('createWorktree — base refresh (WBR)', () => {
@@ -1824,7 +1838,10 @@ describe('removeWorktree', () => {
   })
 
   it('refuses the primary checkout regardless of path casing/separators', async () => {
-    const result = await removeWorktree(repo, repo.toUpperCase().replaceAll('\\', '/'))
+    // Elsewhere than on Windows, case and separators name another folder (HCS-35).
+    const spelled =
+      process.platform === 'win32' ? repo.toUpperCase().replaceAll('\\', '/') : `${repo}/./`
+    const result = await removeWorktree(repo, spelled)
 
     expect(result.ok).toBe(false)
     expect(result.error).toMatch(/primary checkout/i)

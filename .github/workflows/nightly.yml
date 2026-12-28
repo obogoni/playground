@@ -35,6 +35,11 @@ jobs:
       - name: Stamp nightly version from run number
         run: npx tsx scripts/stamp-version.ts --mode=nightly
 
+      # herdr-core, which the app ships and runs its sessions in (AD-072). Checked
+      # against the release's SHA-256.
+      - name: Fetch herdr-core
+        run: npm run hc:fetch
+
       # Bundle main/preload/renderer into out/ before packaging; electron-builder
       # only packages, it doesn't transpile (mirrors `npm run build:win`).
       - name: Build app bundle

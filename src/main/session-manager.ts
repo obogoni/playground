@@ -5,23 +5,33 @@ import type { PersistedSession, SessionStatus, SessionView } from '../shared/con
 import type { IpcEvent, IpcEvents } from '../shared/ipc-contract'
 import type { SessionTask } from '../shared/tasks'
 import { workCwdOf } from '../shared/worktree-match'
-import { applyHookEvent, applyKeystroke, sameView, type MachineState } from './activity-machine'
+import {
+  applyHookEvent,
+  applyInterrupt,
+  applyKeystroke,
+  recoveredState,
+  sameView,
+  type MachineState
+} from './activity-machine'
 import type { ActivityChange } from './activity-notification'
 import { ACTIVITY_TOKEN_ENV, TASK_URL_ENV } from './claude-hook-settings'
 import type { ConfigStore } from './config-store'
 import { diagnostics } from './diagnostics'
 import { editedPathOf } from './edited-path'
-import { isKeystroke } from './keystroke'
+import { isInterruptKey, isKeystroke } from './keystroke'
 import type { KnownWorktrees } from './known-worktrees'
-import type { PtyHandle, PtyPort } from './pty-port'
+import type { PtyExit, PtyHandle, PtyPort, RecoveredTerminal } from './pty-port'
 import { SessionRingBuffer } from './session-ring-buffer'
 import { PROMPT_MAX_CHARS } from '../shared/prompt-template'
+import type { TerminalRecord } from './terminal-record'
+import type { TurnState } from './transcript-status'
 import {
   PROMPT_ENV,
   buildPromptSpawnPlan,
   buildRawSpawnPlan,
   buildSpawnPlan,
-  type AgentDef
+  type AgentDef,
+  type HostShell
 } from './spawn-plan'
 
 /** Typed main→renderer push, bound to the live window's webContents by index.ts. */
@@ -34,6 +44,8 @@ export interface ActivityHooks {
   settingsPath: string | null
   /** The server's task link url, published with `settingsPath`; `null` until then (ATSK-01). */
   taskUrl: string | null
+  /** The port the settings file points at; `null` until the server listens (HCS-32). */
+  port: number | null
   register(token: string, sessionId: string): void
   revoke(token: string): void
 }
@@ -69,6 +81,10 @@ export interface SessionManagerDeps {
   lifecycle?: SessionLifecycle
   /** Resolves an edited file to a known worktree (SFWT-01); absent = no session follows one. */
   worktrees?: Pick<KnownWorktrees, 'match' | 'resolve'>
+  /** What sessions are hosted in; absent = the shell chosen in Settings. */
+  shell?: () => HostShell
+  /** What the end of a Claude transcript says about its turn (HCS-10); absent = never read. */
+  readTurn?: (transcriptPath: string) => Promise<TurnState | null>
 }
 
 /** Observer of PTY runs: `started` once per spawn/duplicate/respawn, `ended` once per run. */
@@ -97,6 +113,21 @@ function withFollowed<T extends PersistedSession>(meta: T, path: string | null):
   return next
 }
 
+/** What a terminal carries about the session it runs (design D2). */
+function recordOf(
+  run: Pick<RunningSession, 'meta' | 'token' | 'hookPort' | 'claudeSessionId' | 'transcriptPath'>
+): TerminalRecord {
+  const { status: _status, ...session } = run.meta
+  void _status
+  return {
+    session,
+    ...(run.token !== null ? { token: run.token } : {}),
+    ...(run.hookPort !== null ? { hookPort: run.hookPort } : {}),
+    ...(run.claudeSessionId !== null ? { claudeSessionId: run.claudeSessionId } : {}),
+    ...(run.transcriptPath !== null ? { transcriptPath: run.transcriptPath } : {})
+  }
+}
+
 /** Stored on ad-hoc sessions in place of a registry agent name. */
 const ADHOC_AGENT = 'Ad-hoc'
 
@@ -117,6 +148,19 @@ function assertPrompt(prompt: string, adhocCommand: string | undefined): void {
  */
 export const SESSION_EXIT_WAIT_MS = 3000
 
+/**
+ * When to look in the transcript for the interruption after an Esc, each wait
+ * after the one before. Claude Code writes it at once (measured); the later
+ * looks are for a machine that is busy.
+ */
+export const INTERRUPT_LOOKS_MS = [200, 500, 1000, 2000, 4000]
+
+/** Title of a recovered terminal that carries none (HCS-18). */
+export const RECOVERED_TITLE = 'Recovered session'
+
+/** Clears a terminal and its scrollback, before a repaint that replaces them. */
+const TERMINAL_RESET = '\x1bc'
+
 /** A session with a live PTY. Stopped/restored sessions live only in config. */
 interface RunningSession {
   meta: PersistedSession
@@ -134,6 +178,12 @@ interface RunningSession {
   name: string | null
   /** The follow decisions of this run, chained so edits apply in arrival order (SFWT-13). */
   follow: Promise<void>
+  /** Claude's transcript, from the latest hook payload; `null` until one arrives. */
+  transcriptPath: string | null
+  /** The hook port the agent was started with; `null` when it reports no activity. */
+  hookPort: number | null
+  /** The next look for an interruption in the transcript; `null` when none is due (ACTV-28). */
+  interruptLook: ReturnType<typeof setTimeout> | null
 }
 
 /**
@@ -154,8 +204,13 @@ export class SessionManager {
    * (the PTY — and its buffer — never survive a restart). */
   readonly #retained = new Map<string, SessionRingBuffer>()
   #activeId: string | null = null
-  /** Ids whose PTY the host is still creating; a respawn of one is a no-op (PTYH-28). */
-  readonly #starting = new Set<string>()
+  /**
+   * Sessions whose PTY the host is still creating; a respawn of one is a no-op
+   * (PTYH-28). Each holds the hooks its agent sent meanwhile: herdr-core starts
+   * the agent before the app has its terminal, and what it says first carries
+   * the transcript a later run of the app reads its state from (HCS-10).
+   */
+  readonly #starting = new Map<string, Record<string, unknown>[]>()
   /** Bumped by `killAll`; a spawn that started before the bump is killed on arrival (PTYH-19). */
   // SPEC_DEVIATION: design.md names a `#disposed` flag set by killAll.
   // Reason: a counter kills the same in-flight spawns but does not refuse every
@@ -163,8 +218,9 @@ export class SessionManager {
   #generation = 0
 
   constructor(private readonly deps: SessionManagerDeps) {
-    // PTYs never survive a restart (no daemon — PRD Out of Scope); normalize any
-    // session persisted as running back to stopped so cards reappear respawnable.
+    // Every session starts out stopped, whatever the last run left in the file,
+    // so its card is respawnable; `recover` then marks the ones herdr-core still
+    // runs (HCS-03, HCS-06).
     // A followed worktree deleted outside the app returns the session to its
     // launch folder (SFWT-15).
     const sessions = deps.config.get().sessions
@@ -175,6 +231,67 @@ export class SessionManager {
         : stopped
     })
     if (normalized.some((s, i) => s !== sessions[i])) deps.config.patch({ sessions: normalized })
+  }
+
+  /**
+   * Take back the terminals an earlier run of the app left running (HCS-03,
+   * HCS-18). Each becomes the running session config.json names, or a new row
+   * built from what the terminal says about itself. No agent is started.
+   */
+  async recover(terminals: RecoveredTerminal[]): Promise<void> {
+    const turns = await Promise.all(
+      terminals.map(({ record }) => this.#readTurn(record?.transcriptPath))
+    )
+    terminals.forEach(({ handle, record, cwd }, i) => {
+      const saved = this.deps.config.get().sessions.find((s) => s.id === record?.session.id)
+      const known = saved !== undefined && !this.#running.has(saved.id)
+      const meta: PersistedSession = known
+        ? { ...saved, status: 'running' }
+        : {
+            id: saved === undefined ? (record?.session.id ?? randomUUID()) : randomUUID(),
+            agent: record?.session.agent ?? ADHOC_AGENT,
+            cwd: record?.session.cwd ?? cwd,
+            title: record?.session.title ?? RECOVERED_TITLE,
+            status: 'running',
+            ...(record?.session.command ? { command: record.session.command } : {}),
+            ...(record?.session.task ? { task: record.session.task } : {}),
+            ...(record?.session.followedPath ? { followedPath: record.session.followedPath } : {})
+          }
+      this.#persistUpsert(meta)
+      const token = record?.token ?? null
+      if (token !== null) this.deps.hooks?.register(token, meta.id)
+      const session = this.#run(meta, handle, token, record?.hookPort ?? null)
+      session.transcriptPath = record?.transcriptPath ?? null
+      const claudeId = record?.claudeSessionId ?? null
+      if (claudeId !== null) {
+        session.claudeSessionId = claudeId
+        this.deps.names?.watch(meta.id, claudeId)
+      }
+      // Set, not announced: what happened while the app was closed is not news (HCS-12).
+      const turn = turns[i]
+      if (turn !== null) session.activity = recoveredState(turn)
+      if (!known) this.#record(session)
+      this.deps.emit('session:status', {
+        id: meta.id,
+        status: 'running',
+        pathMissing: !this.deps.fsExists(meta.cwd)
+      })
+    })
+  }
+
+  /**
+   * Re-read the transcript of every session whose hooks go to a port this run
+   * does not have, the only way left to follow its status (HCS-32).
+   */
+  async followTranscripts(): Promise<void> {
+    const port = this.deps.hooks?.port ?? null
+    if (port === null) return
+    for (const session of [...this.#running.values()]) {
+      if (session.hookPort === null || session.hookPort === port) continue
+      const turn = await this.#readTurn(session.transcriptPath ?? undefined)
+      if (turn === null || this.#running.get(session.meta.id) !== session) continue
+      if (session.activity?.view.state !== turn) this.#setActivity(session, recoveredState(turn))
+    }
   }
 
   /** Persisted ∪ running, reconciled: status from Map membership, pathMissing from fs. */
@@ -211,8 +328,7 @@ export class SessionManager {
         }
     // The prompt goes to this launch only: it is never persisted, so Respawn and
     // Duplicate start without it (APR-33, APR-34).
-    await this.#start(meta, prompt) // rejects on a bad cwd/shell/agent before anything is persisted (PTYH-14)
-    this.#persistUpsert(meta)
+    await this.#launch(meta, prompt)
     return this.#toView(meta)
   }
 
@@ -225,7 +341,10 @@ export class SessionManager {
     const renamed: PersistedSession = { ...meta, title: trimmed }
     this.#persistUpsert(renamed)
     const live = this.#running.get(id)
-    if (live) live.meta = { ...live.meta, title: trimmed }
+    if (live) {
+      live.meta = { ...live.meta, title: trimmed }
+      this.#record(live)
+    }
     return this.#toView(renamed)
   }
 
@@ -240,7 +359,10 @@ export class SessionManager {
     const next = withTask(meta, task)
     this.#persistUpsert(next)
     const live = this.#running.get(id)
-    if (live) live.meta = withTask(live.meta, task)
+    if (live) {
+      live.meta = withTask(live.meta, task)
+      this.#record(live)
+    }
     this.deps.lifecycle?.taskChanged(id, task)
     this.deps.emit('session:task', { id, task })
     return this.#toView(next)
@@ -260,8 +382,7 @@ export class SessionManager {
       ...(src.command ? { command: src.command } : {}),
       ...(src.task ? { task: src.task } : {})
     }
-    await this.#start(meta)
-    this.#persistUpsert(meta)
+    await this.#launch(meta)
     return this.#toView(meta)
   }
 
@@ -289,8 +410,7 @@ export class SessionManager {
       status: 'running',
       ...(src.task ? { task: src.task } : {})
     }
-    await this.#start(meta, undefined, ['--resume', claudeId, '--fork-session'])
-    this.#persistUpsert(meta)
+    await this.#launch(meta, undefined, ['--resume', claudeId, '--fork-session'])
     return this.#toView(meta)
   }
 
@@ -336,8 +456,7 @@ export class SessionManager {
     if (this.#running.has(id) || this.#starting.has(id)) return this.#toView(meta)
     this.#retained.delete(id) // fresh PTY → drop the stale preview buffer
     const live: PersistedSession = { ...meta, status: 'running' }
-    await this.#start(live) // a failed spawn persists nothing: the session stays stopped (PTYH-14)
-    this.#persistUpsert(live)
+    await this.#launch(live)
     this.deps.emit('session:status', {
       id,
       status: 'running',
@@ -373,14 +492,53 @@ export class SessionManager {
     // (ACTV-12). Mouse and focus reports ride this same channel, so they must
     // not answer for the user (ACTV-33).
     if (isKeystroke(data)) this.#setActivity(session, applyKeystroke(session.activity))
+    if (isInterruptKey(data)) this.#lookForInterrupt(session)
+  }
+
+  /**
+   * An interrupted turn fires no hook, not even `idle_prompt` later (measured on
+   * Claude Code 2.1.358), but it is written in the transcript. The key alone
+   * proves nothing, since Esc also closes a menu, so the transcript decides.
+   */
+  #lookForInterrupt(session: RunningSession, look = 0): void {
+    this.#dropInterruptLook(session)
+    if (look >= INTERRUPT_LOOKS_MS.length || session.activity?.view.state !== 'working') return
+    const timer = setTimeout(() => {
+      void this.#readTurn(session.transcriptPath ?? undefined).then((turn) => {
+        // A prompt, another Esc or the end of the run came meanwhile.
+        if (session.interruptLook !== timer) return
+        if (turn !== 'waiting') return this.#lookForInterrupt(session, look + 1)
+        session.interruptLook = null
+        this.#setActivity(session, applyInterrupt(session.activity))
+      })
+    }, INTERRUPT_LOOKS_MS[look])
+    timer.unref?.()
+    session.interruptLook = timer
+  }
+
+  #dropInterruptLook(session: RunningSession): void {
+    if (session.interruptLook !== null) clearTimeout(session.interruptLook)
+    session.interruptLook = null
   }
 
   /** A hook event for one session, routed here by the activity hook server. */
   handleHookEvent(sessionId: string, payload: Record<string, unknown>): void {
     const session = this.#running.get(sessionId)
-    if (!session) return
+    if (!session) {
+      this.#starting.get(sessionId)?.push(payload)
+      return
+    }
+    // A new turn: the interruption being looked for is no longer the last word.
+    if (payload.hook_event_name === 'UserPromptSubmit') this.#dropInterruptLook(session)
     this.#setActivity(session, applyHookEvent(session.activity, payload))
     this.#follow(session, editedPathOf(payload))
+    const transcript = payload.transcript_path
+    if (typeof transcript === 'string' && transcript !== '') {
+      const moved = transcript !== session.transcriptPath
+      session.transcriptPath = transcript
+      // A changed Claude id is recorded below, together with it.
+      if (moved && payload.session_id === session.claudeSessionId) this.#record(session)
+    }
     // The most recent id wins: `/clear` and `/resume` change it mid-session, and
     // the listing keys on it (SNAME-08). A first or changed id needs a listing;
     // a repeat id only matters while the session is still unnamed (SNAME-09).
@@ -390,6 +548,7 @@ export class SessionManager {
       // The first id of a run is what makes the session forkable (FORK-11).
       const first = session.claudeSessionId === null
       session.claudeSessionId = claudeId
+      this.#record(session)
       this.deps.names?.watch(sessionId, claudeId)
       if (first) this.deps.emit('session:forkable', { id: sessionId })
     } else if (session.name === null) {
@@ -449,9 +608,26 @@ export class SessionManager {
     return agent
   }
 
+  /**
+   * Start a session, persist it and hand it the hooks that came before it was
+   * there. A spawn that fails persists nothing, so a respawned session stays
+   * stopped (PTYH-14).
+   */
+  async #launch(meta: PersistedSession, prompt?: string, extraArgs?: string[]): Promise<void> {
+    const early: Record<string, unknown>[] = []
+    this.#starting.set(meta.id, early)
+    try {
+      await this.#start(meta, prompt, extraArgs)
+    } finally {
+      this.#starting.delete(meta.id)
+    }
+    this.#persistUpsert(meta)
+    for (const payload of early) this.handleHookEvent(meta.id, payload)
+  }
+
   /** Spawn the PTY for a meta and wire its streams; registers the Map entry. */
   async #start(meta: PersistedSession, prompt?: string, extraArgs: string[] = []): Promise<void> {
-    const shell = this.deps.config.get().ui.defaultShell
+    const shell = this.deps.shell?.() ?? this.deps.config.get().ui.defaultShell
     // Resolved here, once, so a registry edit mid-session cannot change how a
     // running session was launched (ACTV-30).
     const agent = meta.command ? null : this.#resolve(meta.agent)
@@ -465,27 +641,26 @@ export class SessionManager {
     const plan = meta.command
       ? buildRawSpawnPlan(meta.command, meta.cwd, shell)
       : prompt !== undefined
-        ? buildPromptSpawnPlan(hooked!, meta.cwd)
+        ? buildPromptSpawnPlan(hooked!, meta.cwd, shell === 'cmd' ? 'pwsh' : shell)
         : buildSpawnPlan(hooked!, meta.cwd, shell)
     const taskUrl = this.deps.hooks?.taskUrl
     const tokenEnv =
       token === null
         ? undefined
         : { [ACTIVITY_TOKEN_ENV]: token, ...(taskUrl ? { [TASK_URL_ENV]: taskUrl } : {}) }
+    const hookPort = token === null ? null : (this.deps.hooks?.port ?? null)
     const generation = this.#generation
-    this.#starting.add(meta.id)
     let handle: PtyHandle
     try {
       handle = await this.deps.port.spawn(
         plan,
-        prompt === undefined ? tokenEnv : { ...tokenEnv, [PROMPT_ENV]: prompt }
+        prompt === undefined ? tokenEnv : { ...tokenEnv, [PROMPT_ENV]: prompt },
+        recordOf({ meta, token, hookPort, claudeSessionId: null, transcriptPath: null })
       )
     } catch (err) {
       // The run never existed, so its token must not be accepted (PTYH-16).
       if (token !== null) this.deps.hooks?.revoke(token)
       throw err
-    } finally {
-      this.#starting.delete(meta.id)
     }
     if (generation !== this.#generation) {
       // killAll ran while the host was creating this PTY: leave nothing running (PTYH-19).
@@ -493,31 +668,59 @@ export class SessionManager {
       if (token !== null) this.deps.hooks?.revoke(token)
       throw new Error('Sessions were stopped while this one was starting')
     }
-    const buffer = new SessionRingBuffer()
-    handle.onData((data) => {
-      diagnostics().measureAppend(meta.id, data, () => buffer.append(data))
-      if (this.#activeId === meta.id) this.deps.emit('session:data', { id: meta.id, data })
-    })
+    this.#run(meta, handle, token, hookPort)
+  }
+
+  /** Register a live terminal as the session's run and wire its streams. */
+  #run(
+    meta: PersistedSession,
+    handle: PtyHandle,
+    token: string | null,
+    hookPort: number | null
+  ): RunningSession {
     let markExited = (): void => {}
     const exited = new Promise<void>((resolve) => {
       markExited = resolve
     })
-    handle.onExit(({ exitCode, hostExited }) => {
-      markExited()
-      this.#finalize(meta.id, exitCode, hostExited)
-    })
-    this.#running.set(meta.id, {
+    const session: RunningSession = {
       meta: { ...meta, status: 'running' },
       handle,
-      buffer,
+      buffer: new SessionRingBuffer(),
       exited,
       token,
       activity: null,
       claudeSessionId: null,
       name: null,
-      follow: Promise.resolve()
+      follow: Promise.resolve(),
+      transcriptPath: null,
+      hookPort,
+      interruptLook: null
+    }
+    handle.onData((data, reset) => {
+      if (reset) session.buffer = new SessionRingBuffer()
+      diagnostics().measureAppend(meta.id, data, () => session.buffer.append(data))
+      if (this.#activeId === meta.id) {
+        this.deps.emit('session:data', { id: meta.id, data: reset ? TERMINAL_RESET + data : data })
+      }
     })
+    handle.onExit((e) => {
+      markExited()
+      this.#finalize(meta.id, e)
+    })
+    this.#running.set(meta.id, session)
     this.deps.lifecycle?.started(meta)
+    return session
+  }
+
+  /** Rewrite what the terminal says about its session, where terminals keep it (D2). */
+  #record(session: RunningSession): void {
+    session.handle.setRecord?.(recordOf(session))
+  }
+
+  #readTurn(transcriptPath: string | undefined): Promise<TurnState | null> {
+    if (transcriptPath === undefined || !this.deps.readTurn) return Promise.resolve(null)
+    // Missing or unreadable means no state until the next hook (HCS-11).
+    return this.deps.readTurn(transcriptPath).catch(() => null)
   }
 
   /**
@@ -540,10 +743,11 @@ export class SessionManager {
 
   /**
    * Idempotent transition to stopped: drop the Map entry, persist, push status.
-   * `hostExited` marks a run the PTY host took down with it (PTYH-22), so the
-   * terminal can say so instead of printing an exit code (PTYH-23).
+   * `hostExited` marks a run the PTY host took down with it (PTYH-22) and `lost`
+   * one herdr-core lost (HCS-31), so the terminal can say so instead of printing
+   * an exit code (PTYH-23).
    */
-  #finalize(id: string, exitCode?: number, hostExited?: true): void {
+  #finalize(id: string, exit?: PtyExit): void {
     // wasRunning is false when an explicit stop() already dropped the entry. We
     // still emit session:exit on the real onExit so listeners (TerminalPane's
     // "[shell exited with code …]") fire even after a stop() — only the
@@ -555,6 +759,7 @@ export class SessionManager {
       // rejected, and the activity goes with the PTY (ACTV-08, ACTV-31).
       if (session.token !== null) this.deps.hooks?.revoke(session.token)
       session.activity = null
+      this.#dropInterruptLook(session)
       // No `session:name` push: the `session:status` refetch already renders
       // the stopped row without a name (SNAME-04).
       session.name = null
@@ -564,9 +769,7 @@ export class SessionManager {
     const wasRunning = this.#running.delete(id)
     if (wasRunning) this.#setStatus(id, 'stopped')
     if (wasRunning) this.deps.lifecycle?.ended(id)
-    if (exitCode !== undefined) {
-      this.deps.emit('session:exit', hostExited ? { id, exitCode, hostExited } : { id, exitCode })
-    }
+    if (exit !== undefined) this.deps.emit('session:exit', { id, ...exit })
   }
 
   /**
@@ -596,7 +799,10 @@ export class SessionManager {
     if (!meta) return
     this.#persistUpsert(withFollowed(meta, path))
     const live = this.#running.get(id)
-    if (live) live.meta = withFollowed(live.meta, path)
+    if (live) {
+      live.meta = withFollowed(live.meta, path)
+      this.#record(live)
+    }
     this.deps.lifecycle?.followedChanged(id, path)
     this.deps.emit('session:followed', { id, followedPath: path })
   }

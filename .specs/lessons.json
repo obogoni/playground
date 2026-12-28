@@ -3,7 +3,7 @@
   "promote_threshold": 2,
   "window_days": 45,
   "quarantine_threshold": 2,
-  "next_id": 147,
+  "next_id": 153,
   "lessons": [
     {
       "id": "L-001",
@@ -2515,6 +2515,114 @@
       ],
       "created": "2026-10-20T14:41:47Z",
       "last_seen": "2026-10-20T14:41:47Z"
+    },
+    {
+      "id": "L-147",
+      "key": "weak_test::a sanitizer test must drive the real drawing path with a hostile input not call the sanitizer itself with its config",
+      "text": "A sanitizer test must drive the real drawing path with a hostile input, not call the sanitizer itself with its config.",
+      "signal": "weak_test",
+      "scope": "src/renderer/src/lib",
+      "status": "candidate",
+      "features": [
+        "markdown-view"
+      ],
+      "recurrence": 1,
+      "harmful": 0,
+      "evidence": [
+        "C34 / diagram.ts:66 (src/renderer/src/lib)"
+      ],
+      "created": "2026-12-23T22:03:30Z",
+      "last_seen": "2026-12-23T22:03:30Z"
+    },
+    {
+      "id": "L-148",
+      "key": "ac_gap::unique heading slugs must skip every slug already handed out not only count repeats of the same base text",
+      "text": "Unique heading slugs must skip every slug already handed out, not only count repeats of the same base text.",
+      "signal": "ac_gap",
+      "scope": "src/renderer/src/lib",
+      "status": "candidate",
+      "features": [
+        "markdown-view"
+      ],
+      "recurrence": 1,
+      "harmful": 0,
+      "evidence": [
+        "C35 / markdown-links.ts:38 (src/renderer/src/lib)"
+      ],
+      "created": "2026-12-23T22:03:30Z",
+      "last_seen": "2026-12-23T22:03:30Z"
+    },
+    {
+      "id": "L-149",
+      "key": "ac_gap::a zoom that keeps the point under the pointer must not clamp the centre test it zooming out to the floor not one step in",
+      "text": "A zoom that keeps the point under the pointer must not clamp the centre; test it zooming out to the floor, not one step in.",
+      "signal": "ac_gap",
+      "scope": "src/renderer/src/lib",
+      "status": "candidate",
+      "features": [
+        "markdown-view"
+      ],
+      "recurrence": 1,
+      "harmful": 0,
+      "evidence": [
+        "C36 / pan-zoom.ts:69 (src/renderer/src/lib)"
+      ],
+      "created": "2026-12-23T22:03:30Z",
+      "last_seen": "2026-12-23T22:03:30Z"
+    },
+    {
+      "id": "L-150",
+      "key": "weak_test::a reset test must start from a changed state and drive the reset not compare the target with a constant",
+      "text": "A reset test must start from a changed state and drive the reset, not compare the target with a constant.",
+      "signal": "weak_test",
+      "scope": "src/renderer/src/lib",
+      "status": "candidate",
+      "features": [
+        "markdown-view"
+      ],
+      "recurrence": 1,
+      "harmful": 0,
+      "evidence": [
+        "C37 / pan-zoom.test.ts C30 (src/renderer/src/lib)"
+      ],
+      "created": "2026-12-23T22:03:30Z",
+      "last_seen": "2026-12-23T22:03:30Z"
+    },
+    {
+      "id": "L-151",
+      "key": "weak_test::test the decision function the component actually branches on for every case or prove the component s routing by a walk",
+      "text": "Test the decision function the component actually branches on for every case, or prove the component's routing by a walk.",
+      "signal": "weak_test",
+      "scope": "src/renderer/src/components",
+      "status": "candidate",
+      "features": [
+        "markdown-view"
+      ],
+      "recurrence": 1,
+      "harmful": 0,
+      "evidence": [
+        "C38 / FileTabs.tsx:87 (src/renderer/src/components)"
+      ],
+      "created": "2026-12-23T22:03:30Z",
+      "last_seen": "2026-12-23T22:03:30Z"
+    },
+    {
+      "id": "L-152",
+      "key": "ac_gap::every clause of a criterion needs a check a message followed by its source is two obligations",
+      "text": "Every clause of a criterion needs a check: a message followed by its source is two obligations.",
+      "signal": "ac_gap",
+      "scope": "src/renderer/src/components",
+      "status": "candidate",
+      "features": [
+        "markdown-view"
+      ],
+      "recurrence": 1,
+      "harmful": 0,
+      "evidence": [
+        "C39 / plan AC 11 (src/renderer/src/components)"
+      ],
+      "created": "2026-12-23T22:03:30Z",
+      "last_seen": "2026-12-23T22:03:30Z"
     }
   ]
 }

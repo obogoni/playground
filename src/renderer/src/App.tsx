@@ -17,6 +17,7 @@ import { NewWorktreeDialog } from './components/NewWorktreeDialog'
 import { PerfProfiler } from './components/PerfProfiler'
 import type { PickablePreset } from './components/PresetMenu'
 import { RunPresetDialog, type PresetFormPlan } from './components/RunPresetDialog'
+import { HostNotice } from './components/HostNotice'
 import { SessionNotices } from './components/SessionNotices'
 import { SettingsDialog, type SettingsTab } from './components/SettingsDialog'
 import { Sidebar } from './components/Sidebar'
@@ -40,8 +41,10 @@ import { findWorktree, worktreeIdForPath, worktreesForTask } from './lib/tree-se
 import { worktreeForTurnEnd } from './lib/tree-status'
 import { dropCollapsedId, isCollapsed, toggleCollapsedId } from './lib/workspace-collapse'
 import { filesStateFor } from './lib/files-view'
+import { useFilePanels } from './lib/use-file-panels'
 import { useFiles } from './lib/use-files'
 import { useGitHubStatus } from './lib/use-github-status'
+import { useHostStatus } from './lib/use-host-status'
 import { usePrLookup } from './lib/use-pr-lookup'
 import { barTargetFor } from './lib/status-bar'
 import { useSessions } from './lib/use-sessions'
@@ -98,6 +101,8 @@ function worktreePathsForTask(tree: WorkspaceNode[], taskId: number): string[] {
 function App(): JSX.Element {
   const [ui, setUi] = useState<UiState | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  // file-panel: every work folder's panel, kept across a direction switch.
+  const filePanels = useFilePanels()
   const dismissToast = useCallback(() => setToast(null), [])
   /** In-app session notices, one per session (NOTF-02, NOTF-22). */
   const [notices, setNotices] = useState<Notice[]>([])
@@ -177,6 +182,7 @@ function App(): JSX.Element {
   )
   // The gh chip's state (FPRG-02, 05): a string, so the memoized TopBar keeps its props.
   const gh = useGitHubStatus()
+  const hostStatus = useHostStatus()
 
   // Same reason, and one more: the Files watch follows the direction, so leaving
   // Files has to send `files:watch(null)` instead of racing FilesView's unmount
@@ -540,6 +546,7 @@ function App(): JSX.Element {
         onRefresh={refreshAll}
         onOpenSettings={openSettings}
       />
+      <HostNotice status={hostStatus} />
       <main className="content">
         {ui.direction === 'tree' ? (
           <>
@@ -616,6 +623,7 @@ function App(): JSX.Element {
             onResumeTime={time.resume}
             onToast={setToast}
             onSetTask={setSessionTask}
+            filePanels={filePanels}
           />
         ) : ui.direction === 'hours' ? (
           <HoursView

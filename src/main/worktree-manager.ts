@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import type { WorktreeNode } from '../shared/tree'
 import type {
   ChangedFile,
@@ -489,8 +490,12 @@ function leftoverMessage(blockedPath: string, remaining: number): string {
   return `Couldn't delete ${blockedPath} — ${items} still on disk. The worktree is still registered, so you can retry the removal once nothing is using it.`
 }
 
-/** Paths from the tree snapshot and the registry may differ in case/separators. */
+/**
+ * Paths from the tree snapshot and the registry may differ in case/separators
+ * on Windows; elsewhere both are part of the name (HCS-35).
+ */
 function samePath(a: string, b: string): boolean {
+  if (process.platform !== 'win32') return resolve(a) === resolve(b)
   const norm = (p: string): string => p.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase()
   return norm(a) === norm(b)
 }
@@ -516,16 +521,18 @@ export interface PorcelainBlock {
  * Exported for unit tests (same stance as `parseChangedFiles`): the parse is the
  * pure half of the locked guard, testable against real porcelain without a remove.
  */
-export function parsePorcelainBlocks(stdout: string): PorcelainBlock[] {
+export function parsePorcelainBlocks(
+  stdout: string,
+  platform: NodeJS.Platform = process.platform
+): PorcelainBlock[] {
   const blocks: PorcelainBlock[] = []
   for (const raw of stdout.split(/\r?\n\r?\n/)) {
     const lines = raw.split(/\r?\n/).filter(Boolean)
     if (lines.length === 0) continue
-    const path = lines
-      .find((l) => l.startsWith('worktree '))
-      ?.slice('worktree '.length)
-      .replaceAll('/', '\\')
-    if (!path) continue
+    const listed = lines.find((l) => l.startsWith('worktree '))?.slice('worktree '.length)
+    if (!listed) continue
+    // Git lists every path with `/`; Windows spells it with `\`.
+    const path = platform === 'win32' ? listed.replaceAll('/', '\\') : listed
     const branchLine = lines.find((l) => l.startsWith('branch '))
     const head = lines.find((l) => l.startsWith('HEAD '))?.slice('HEAD '.length)
     let branch: string

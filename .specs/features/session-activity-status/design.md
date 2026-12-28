@@ -291,7 +291,7 @@ export interface SessionView extends PersistedSession {
 | Unknown or revoked token (late POST after stop) | `401`, no dispatch | None |
 | Malformed or oversized body | `204`, no dispatch, one warning per token | That event is missed; the next event corrects the state |
 | Hooks disabled by user or org policy, or `--bare` in the agent's args | No events arrive | Row stays `running` (ACTV-29) |
-| Esc interrupt | No event (documented) | Stale `working` until the next prompt, or `waiting` after `idle_prompt` (~60 s) (ACTV-28) |
+| Esc interrupt | No event (documented), nor `idle_prompt` later (measured) | `waiting` once the transcript has the interruption, looked for after the key (ACTV-28) |
 | Agent dies without `SessionEnd` | Last state kept | Stale until stop/respawn (ACTV-35) |
 
 ---

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ActivityState, SessionActivity } from '../shared/config'
-import { applyHookEvent, applyKeystroke, sameView, type MachineState } from './activity-machine'
+import {
+  applyHookEvent,
+  applyInterrupt,
+  applyKeystroke,
+  sameView,
+  type MachineState
+} from './activity-machine'
 import {
   approvalWhileAnotherWorks,
   backgroundShell,
@@ -143,7 +149,7 @@ describe('applyHookEvent', () => {
     })
   })
 
-  it('waits on an idle_prompt notification, which is the only signal after an interrupt (ACTV-28)', () => {
+  it('waits on an idle_prompt notification', () => {
     const after = applyHookEvent(
       workingWithTool(),
       event('Notification', { notification_type: 'idle_prompt' })
@@ -835,5 +841,40 @@ describe('sameView', () => {
   it('treats two absent views as the same, and an absent one as a change', () => {
     expect(sameView(null, null)).toBe(true)
     expect(sameView(null, { state: 'working', subagents: 0 })).toBe(false)
+  })
+})
+
+describe('applyInterrupt (ACTV-28)', () => {
+  const fold = (...events: Record<string, unknown>[]): MachineState | null =>
+    events.reduce<MachineState | null>(applyHookEvent, null)
+
+  it('ends the turn, with the tool and the subagents it was waiting on', () => {
+    const state = fold(
+      event('UserPromptSubmit'),
+      event('PreToolUse', { tool_name: 'Agent' }),
+      event('SubagentStart', { agent_id: 'a1' })
+    )
+    expect(applyInterrupt(state)?.view).toEqual({ state: 'waiting', subagents: 0 })
+  })
+
+  it('stays working while background work an earlier turn left still runs', () => {
+    const state = fold(
+      event('UserPromptSubmit'),
+      event('Stop', { background_tasks: [{ id: 'b1', type: 'shell' }] }),
+      event('UserPromptSubmit'),
+      event('PreToolUse', { tool_name: 'Bash' })
+    )
+    expect(applyInterrupt(state)?.view).toEqual({ state: 'working', subagents: 0 })
+  })
+
+  it('changes nothing when no turn is running', () => {
+    const waiting = fold(event('UserPromptSubmit'), event('Stop'))
+    const background = fold(
+      event('UserPromptSubmit'),
+      event('Stop', { background_tasks: [{ id: 'b1', type: 'shell' }] })
+    )
+    expect(applyInterrupt(null)).toBeNull()
+    expect(applyInterrupt(waiting)).toBe(waiting)
+    expect(applyInterrupt(background)).toBe(background)
   })
 })

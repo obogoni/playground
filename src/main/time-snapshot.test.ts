@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { gitSubcommand, installDiagnostics, NOOP_DIAGNOSTICS } from './diagnostics'
 import { buildSnapshot, readGitAsync } from './time-snapshot'
 
+/** What these need exists only on Windows: its shells, junctions, file locks or paths. */
+const WINDOWS = process.platform === 'win32'
+
 const base = {
   cwd: 'D:\\acme\\app-12345',
   gitCommonDir: 'D:/acme/app/.git',
@@ -16,15 +19,18 @@ const base = {
 }
 
 describe('buildSnapshot', () => {
-  it('attributes a worktree of a registered workspace to its workspace, repo, branch and task (TIME-03)', () => {
-    expect(buildSnapshot(base)).toEqual({
-      workspacePath: 'D:\\acme',
-      repoName: 'app',
-      branch: 'feature/12345-fix-login-redirect',
-      taskId: 12345,
-      taskTitle: null
-    })
-  })
+  it.skipIf(!WINDOWS)(
+    'attributes a worktree of a registered workspace to its workspace, repo, branch and task (TIME-03)',
+    () => {
+      expect(buildSnapshot(base)).toEqual({
+        workspacePath: 'D:\\acme',
+        repoName: 'app',
+        branch: 'feature/12345-fix-login-redirect',
+        taskId: 12345,
+        taskTitle: null
+      })
+    }
+  )
 
   it('leaves the workspace null when the repo is not in a registered workspace', () => {
     expect(buildSnapshot({ ...base, workspacePaths: ['D:\\contoso'] })).toMatchObject({
@@ -34,7 +40,7 @@ describe('buildSnapshot', () => {
     })
   })
 
-  it('matches the workspace path case-insensitively', () => {
+  it.skipIf(!WINDOWS)('matches the workspace path case-insensitively', () => {
     expect(buildSnapshot({ ...base, workspacePaths: ['d:\\ACME'] }).workspacePath).toBe('d:\\ACME')
   })
 

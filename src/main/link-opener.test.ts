@@ -348,3 +348,28 @@ describe('LinkOpener.openFileUrl (LINK-21)', () => {
     ).toEqual({ ok: false, error: `${FILE} no longer exists` })
   })
 })
+
+describe('LinkOpener on Linux (AD-073)', () => {
+  it('opens a file and a folder with the desktop, and says what it answered', async () => {
+    const fakes = {
+      ...makeFakes({ files: ['/home/dev/repo/a.pdf'], dirs: ['/home/dev/repo/docs'] }),
+      platform: 'linux' as const,
+      homedir: () => '/home/dev'
+    }
+    const opener = new LinkOpener(fakes)
+    expect(await opener.openPath('/home/dev/repo', 'a.pdf')).toEqual({ ok: true })
+    expect(await opener.openPath('/home/dev/repo', 'docs')).toEqual({ ok: true })
+    expect(await opener.openFileUrl('file:///home/dev/repo/a.pdf')).toEqual({ ok: true })
+    expect(fakes.openedPaths).toEqual([
+      '/home/dev/repo/a.pdf',
+      '/home/dev/repo/docs',
+      '/home/dev/repo/a.pdf'
+    ])
+    expect(fakes.spawns).toEqual([])
+    const failing = new LinkOpener({ ...fakes, openPath: async () => 'no app' })
+    expect(await failing.openPath('/home/dev/repo', 'a.pdf')).toEqual({
+      ok: false,
+      error: 'Couldn’t open /home/dev/repo/a.pdf: no app'
+    })
+  })
+})

@@ -1,0 +1,21 @@
+/* herdr-core is unavailable (HCS-27): a strip under the top bar, never dismissed. */
+
+.host-notice {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in oklab, var(--amber) 12%, transparent);
+}
+
+.host-notice-text {
+  font-weight: 600;
+}
+
+.host-notice-reason {
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}

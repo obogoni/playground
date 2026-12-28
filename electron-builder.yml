@@ -10,8 +10,14 @@ files:
   - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - '!resources/hc/**'
 asarUnpack:
   - 'resources/**'
+# herdr-core, which owns the sessions' terminals (AD-072). `npm run hc:fetch` puts it
+# there; without it the app runs sessions in the PTY host and says so.
+extraResources:
+  - from: resources/hc/${platform}-${arch}
+    to: hc
 win:
   executableName: playground
   icon: design/icons/playground.ico
@@ -20,6 +26,12 @@ nsis:
   shortcutName: ${productName}
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
+linux:
+  target: AppImage
+  category: Development
+  icon: resources/icon.png
+appImage:
+  artifactName: ${name}-${version}.${ext}
 npmRebuild: false
 publish:
   provider: github

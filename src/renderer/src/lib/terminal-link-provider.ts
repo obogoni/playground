@@ -20,7 +20,8 @@ export type KnownLinkHit =
   | { kind: 'url'; url: string }
   /** An OSC 8 `file://` target; main converts it to a path (LINK-21). */
   | { kind: 'fileUrl'; url: string }
-  | { kind: 'path'; pathText: string; state: 'file' | 'dir' }
+  /** `line` and `col` come from a printed `:line[:col]` suffix (file-panel AC 7). */
+  | { kind: 'path'; pathText: string; state: 'file' | 'dir'; line?: number; col?: number }
 
 export type LinkHit =
   | KnownLinkHit
@@ -107,7 +108,12 @@ export function createTerminalLinkProvider(deps: TerminalLinkProviderDeps): Term
     for (const option of options) {
       const kind = cache.get(option.pathText)
       if (kind === 'file' || kind === 'dir') {
-        return { hit: { kind: 'path', pathText: option.pathText, state: kind }, end: option.end }
+        // The suffix belongs to the whole candidate, never to a shorter spaced prefix.
+        const own = option.pathText === candidate.pathText && option.end === candidate.end
+        const hit: KnownLinkHit = { kind: 'path', pathText: option.pathText, state: kind }
+        if (own && candidate.line !== null) hit.line = candidate.line
+        if (own && candidate.col !== null) hit.col = candidate.col
+        return { hit, end: option.end }
       }
     }
     return null

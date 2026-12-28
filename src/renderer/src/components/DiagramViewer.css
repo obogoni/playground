@@ -1,0 +1,87 @@
+/*
+ * The full-window diagram viewer (markdown-view S4). It covers the whole app,
+ * so it sits above the dialogs' backdrop layer and takes the panel colour.
+ */
+
+.diagram-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  outline: none;
+}
+
+.diagram-viewer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.diagram-viewer-zoom {
+  min-width: 48px;
+  margin-right: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--text-muted);
+}
+
+.diagram-viewer-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.diagram-viewer-button.wide {
+  padding: 0 10px;
+}
+
+.diagram-viewer-button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.diagram-viewer-button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.diagram-viewer-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+}
+
+.diagram-viewer-stage:active {
+  cursor: grabbing;
+}
+
+.diagram-viewer-content {
+  position: absolute;
+  user-select: none;
+}
+
+.diagram-viewer-content svg {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+}

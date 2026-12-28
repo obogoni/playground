@@ -464,23 +464,26 @@ export function SettingsDialog({
               )}
             </div>
 
-            <div>
-              <div className="dialog-field-label">
-                Default shell <span className="dialog-label-note">· hosts new agent PTYs</span>
+            {/* Elsewhere sessions run in the user's own login shell (HCS-33). */}
+            {window.electron.process.platform === 'win32' && (
+              <div>
+                <div className="dialog-field-label">
+                  Default shell <span className="dialog-label-note">· hosts new agent PTYs</span>
+                </div>
+                <div className="set-shell-segmented">
+                  {(['pwsh', 'cmd'] as Shell[]).map((shell) => (
+                    <button
+                      key={shell}
+                      type="button"
+                      className={`set-shell-segment${defaultShell === shell ? ' selected' : ''}`}
+                      onClick={() => persistShell(shell)}
+                    >
+                      {shell}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="set-shell-segmented">
-                {(['pwsh', 'cmd'] as Shell[]).map((shell) => (
-                  <button
-                    key={shell}
-                    type="button"
-                    className={`set-shell-segment${defaultShell === shell ? ' selected' : ''}`}
-                    onClick={() => persistShell(shell)}
-                  >
-                    {shell}
-                  </button>
-                ))}
-              </div>
-            </div>
+            )}
 
             {loginView && (
               <div>
