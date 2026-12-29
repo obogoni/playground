@@ -28,6 +28,7 @@ import { PerfProfiler } from './PerfProfiler'
 import { PresetMenu, type PickablePreset } from './PresetMenu'
 import { TaskPicker } from './TaskPicker'
 import { SessionClock, TotalClock } from './TimeCounter'
+import { SubagentTree } from './SubagentTree'
 import './SessionRail.css'
 
 /** Above this many live sessions the rail warns about resource use (AGCF-06). */
@@ -515,6 +516,9 @@ const SessionRow = memo(function SessionRow({
           ))}
         </span>
       </div>
+      {/* Outside the row: its count is a button, and RAIL-12 allows no new control
+          inside the row (AD-077). */}
+      <SubagentTree session={row.session} />
     </PerfProfiler>
   )
 }, railRowPropsEqual)
