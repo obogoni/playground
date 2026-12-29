@@ -83,7 +83,7 @@ describe('the live subagent list', () => {
     expect(failed?.view.liveSubagents).toEqual([{ id: 'sub-1', type: 'Explore', startedAt: 2000 }])
   })
 
-  it("keeps the list right while the main agent's question is open (case-2)", () => {
+  it("keeps the list right while the main agent's question is open", () => {
     const after = replay(
       prompt,
       start('sub-1', 'Explore'),

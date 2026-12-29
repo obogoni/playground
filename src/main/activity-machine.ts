@@ -1,9 +1,8 @@
 /**
  * Folds Claude Code's lifecycle-hook events into what a session's agent is
- * doing (AD-019). Pure: no I/O and no timers. The event's time is a parameter
- * (`Date.now()` only as its default), so every row is a unit test with a fixed
- * clock. The spec's Transition Table is the whole contract, and every row is a
- * unit test.
+ * doing (AD-019). Pure: no I/O and no timers, and the event's time is a
+ * parameter (`Date.now()` only as its default). The spec's Transition Table is
+ * the whole contract, and every row is a unit test.
  *
  * Two rules shape everything here:
  *

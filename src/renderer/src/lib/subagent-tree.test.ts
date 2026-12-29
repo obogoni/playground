@@ -39,6 +39,15 @@ describe('subagentTree', () => {
     ])
   })
 
+  it('gives each row its own label and start time', () => {
+    const tree = subagentTree(session([explore, reviewer]), false)
+
+    expect(tree?.rows.map((row) => [row.label, row.startedAt])).toEqual([
+      ['find the auth code', 2000],
+      [undefined, 3000]
+    ])
+  })
+
   it('returns null when the session is not running', () => {
     expect(subagentTree(session([explore], { status: 'stopped' }), false)).toBeNull()
   })
