@@ -144,6 +144,18 @@ describe('git', () => {
     const { stdout } = await git(tmpdir(), ['hash-object', '--stdin'], { input: 'abc' })
     expect(stdout.trim()).toBe('f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f')
   })
+
+  it("rejects with git's own failure when git exits before reading its input", async () => {
+    // rev-parse never reads stdin, and the input is larger than any pipe buffer, so the write
+    // always outlives git and fails (EPIPE; EOF on Windows). Unhandled, that error fails the run.
+    const err = await rejectionOf(
+      git(tmpdir(), ['rev-parse', '--verify', 'no-such-ref'], {
+        input: 'x'.repeat(4 * 1024 * 1024)
+      })
+    )
+    expect((err as { code?: unknown }).code).toBe(128)
+    expect(gitFailureLine(err)).toMatch(/^fatal: /)
+  })
 })
 
 describe('READ_ONLY_FLAGS (FWIG-15)', () => {
