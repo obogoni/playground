@@ -8,14 +8,20 @@
  * The buffer is capped on two axes (bytes and lines); whichever cap is hit
  * first, the *oldest* content is dropped and the recent tail is preserved.
  *
+ * The line cap ignores the newlines that only bring the cursor back down after
+ * a cursor-up `ESC[<n>A` (a spinner repainting its frame in place). Those bytes
+ * still count against the byte cap. A trim relies on the same scan that counted
+ * the lines, so it re-reads only the text it cuts.
+ *
  * Everything trimmed off the head is folded into a `TerminalModeTracker`, and
  * `snapshot()` prepends the mode prefix it yields: a TUI sets the alternate
  * screen, mouse tracking and bracketed paste once at startup, so those
  * sequences are long gone by the time a session switch replays the buffer.
  *
- * The content is a deque of the appended chunks with running byte and newline
- * totals, so an append costs O(chunk + trimmed) whatever is retained (PERF-01):
- * trims walk from the head and never re-split or re-measure the whole buffer.
+ * The content is a deque of the appended chunks with running byte, newline and
+ * line totals, so an append costs O(chunk + trimmed) whatever is retained
+ * (PERF-01): trims walk from the head and never re-split or re-measure the
+ * whole buffer.
  *
  * Pure (string ops only) and therefore fully unit-tested.
  */
@@ -25,7 +31,7 @@ import { TerminalModeTracker } from './terminal-mode-tracker'
 export interface SessionRingBufferOptions {
   /** Hard cap on retained bytes (UTF-8); defaults to ~1 MB. */
   maxBytes?: number
-  /** Hard cap on retained lines; defaults to ~5,000. */
+  /** Hard cap on retained lines; defaults to ~5,000. Newlines cancelled by a cursor-up do not count. */
   maxLines?: number
 }
 
@@ -35,18 +41,83 @@ const DEFAULT_MAX_LINES = 5_000
 /** Dropped head slots are compacted away once they are this many and half the deque. */
 const COMPACT_AFTER = 1024
 
+// Both patterns are built from strings (not regex literals) so no raw control
+// character lives in the source; they still target the ESC introducer, hence the
+// no-control-regex exception.
+
+/** Finds cursor-up moves `ESC[<n>A` (n optional) and newlines; the first one matched is the move's count. */
+// eslint-disable-next-line no-control-regex
+const ROW_MOVES = new RegExp('\\u001b\\[([0-9]*)A|\\n', 'g')
+
+/**
+ * Trailing text that could still grow into a cursor-up: a lone `ESC`, an
+ * `ESC [`, or an `ESC [` with its digits so far. Carried to the next read so a
+ * move cut across two chunks is counted once.
+ */
+// eslint-disable-next-line no-control-regex
+const PARTIAL_CLIMB = new RegExp('\\u001b(?:\\[[0-9]*)?$')
+
+/** Where a scan of the text left off, so the next read continues from there. */
+interface LineScan {
+  /** Rows climbed by `ESC[<n>A` and not yet paid back by a newline. */
+  climbed: number
+  /** Incomplete escape at the end of the text read so far. */
+  carry: string
+}
+
 interface Chunk {
   text: string
   /** UTF-8 length of `text`. */
   bytes: number
-  /** `'\n'` count of `text`. */
+  /** `'\n'` count of `text`, cancelled or not. */
   newlines: number
+  /** Newlines in `text` that create a line, given the scan state where `text` starts. */
+  lines: number
 }
 
 function countNewlines(text: string): number {
   let n = 0
   for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) n++
   return n
+}
+
+/**
+ * Reads `text` after the state `from` and counts the newlines that create a
+ * line. A `ESC[<n>A` adds `n` (`ESC[A` adds 1) to `climbed`; a newline pays
+ * one back instead of creating a line. With `limit`, stops at the newline that
+ * makes the `limit`-th line and returns `at`, the index just after it.
+ * Without `limit`, `at` is `text.length`.
+ */
+function scanLines(
+  from: LineScan,
+  text: string,
+  limit = Infinity
+): { lines: number; at: number; state: LineScan } {
+  const stream = from.carry + text
+  let climbed = from.climbed
+  let lines = 0
+  ROW_MOVES.lastIndex = 0
+  for (let m = ROW_MOVES.exec(stream); m !== null; m = ROW_MOVES.exec(stream)) {
+    if (m[0] !== '\n') {
+      climbed += Number(m[1]) || 1
+    } else if (climbed > 0) {
+      climbed--
+    } else {
+      lines++
+      if (lines === limit) {
+        return {
+          lines,
+          at: ROW_MOVES.lastIndex - from.carry.length,
+          state: { climbed, carry: '' }
+        }
+      }
+    }
+  }
+  return {
+    lines,
+    at: text.length,
+    state: { climbed, carry: PARTIAL_CLIMB.exec(stream)?.[0] ?? '' }
+  }
 }
 
 /**
@@ -87,6 +158,14 @@ export class SessionRingBuffer {
   #head = 0
   #bytes = 0
   #newlines = 0
+  #lines = 0
+  /** Scan state after the last text appended. */
+  #tailScan: LineScan = { climbed: 0, carry: '' }
+  /**
+   * Scan state where the retained text starts. It reads the same stream as
+   * `#tailScan`, at the head, so re-counting a cut gives the same numbers.
+   */
+  #headScan: LineScan = { climbed: 0, carry: '' }
   readonly #modes = new TerminalModeTracker()
 
   constructor(opts: SessionRingBufferOptions = {}) {
@@ -97,14 +176,18 @@ export class SessionRingBuffer {
   /** Appends a raw PTY chunk, then drops oldest content past either cap. */
   append(chunk: string): void {
     if (chunk === '') return
-    const entry = {
+    const scan = scanLines(this.#tailScan, chunk)
+    this.#tailScan = scan.state
+    const entry: Chunk = {
       text: chunk,
       bytes: Buffer.byteLength(chunk, 'utf8'),
-      newlines: countNewlines(chunk)
+      newlines: countNewlines(chunk),
+      lines: scan.lines
     }
     this.#chunks.push(entry)
     this.#bytes += entry.bytes
     this.#newlines += entry.newlines
+    this.#lines += entry.lines
     this.#trimToLines()
     this.#trimToBytes()
     if (this.#head > COMPACT_AFTER && this.#head > this.#chunks.length / 2) {
@@ -124,7 +207,7 @@ export class SessionRingBuffer {
         .slice(this.#head)
         .map((c) => c.text)
         .join('')
-      this.#chunks = [{ text, bytes: this.#bytes, newlines: this.#newlines }]
+      this.#chunks = [{ text, bytes: this.#bytes, newlines: this.#newlines, lines: this.#lines }]
       this.#head = 0
     }
     return this.#modes.prefix() + (this.#chunks[this.#head]?.text ?? '')
@@ -151,21 +234,24 @@ export class SessionRingBuffer {
     return parts.reverse().join('')
   }
 
-  /** Drop oldest lines, keeping the most recent `maxLines`. */
+  /**
+   * Drop oldest lines, keeping the most recent `maxLines`. Only the newlines
+   * that create a line are counted; the cut lands just after the newline that
+   * would make one line too many, so the retained head starts on a line break.
+   */
   #trimToLines(): void {
-    let excess = this.#newlines + 1 - this.maxLines
+    let excess = this.#lines + 1 - this.maxLines
     if (excess <= 0) return
     const dropped: string[] = []
     while (excess > 0) {
       const head = this.#chunks[this.#head]
-      if (head.newlines < excess) {
-        excess -= head.newlines
+      if (head.lines < excess) {
+        excess -= head.lines
         this.#dropHead(dropped)
         continue
       }
-      let at = -1
-      for (let n = 0; n < excess; n++) at = head.text.indexOf('\n', at + 1)
-      this.#cutHead(at + 1, dropped)
+      const { at } = scanLines(this.#headScan, head.text, excess)
+      this.#cutHead(at, dropped)
       excess = 0
     }
     this.#modes.feed(dropped.join(''))
@@ -174,7 +260,8 @@ export class SessionRingBuffer {
   /**
    * Drop oldest bytes until under `maxBytes`. The cut is advanced to the next
    * line boundary so the retained head starts cleanly rather than mid-escape;
-   * with no newline left it stays where the excess ran out.
+   * with no newline left it stays where the excess ran out. Byte trimming
+   * counts every newline, cancelled or not.
    */
   #trimToBytes(): void {
     let excess = this.#bytes - this.maxBytes
@@ -206,9 +293,11 @@ export class SessionRingBuffer {
   /** Drops the whole head chunk, collecting its text for the mode tracker. */
   #dropHead(dropped: string[]): void {
     const head = this.#chunks[this.#head]
+    this.#headScan = scanLines(this.#headScan, head.text).state
     this.#head++
     this.#bytes -= head.bytes
     this.#newlines -= head.newlines
+    this.#lines -= head.lines
     dropped.push(head.text)
   }
 
@@ -223,13 +312,17 @@ export class SessionRingBuffer {
     const cut = head.text.slice(0, at)
     const bytes = Buffer.byteLength(cut, 'utf8')
     const newlines = countNewlines(cut)
+    const scan = scanLines(this.#headScan, cut)
+    this.#headScan = scan.state
     this.#chunks[this.#head] = {
       text: head.text.slice(at),
       bytes: head.bytes - bytes,
-      newlines: head.newlines - newlines
+      newlines: head.newlines - newlines,
+      lines: head.lines - scan.lines
     }
     this.#bytes -= bytes
     this.#newlines -= newlines
+    this.#lines -= scan.lines
     dropped.push(cut)
   }
 }
