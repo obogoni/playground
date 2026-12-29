@@ -45,6 +45,9 @@ export function git(
       // themselves, as file-diff does before reading a blob.
       maxBuffer: MAX_STDOUT_BYTES
     })
+    // Git that exits before reading its input breaks the pipe, and the write fails with EPIPE
+    // (EOF on Windows). With no listener that is an uncaught exception; git's exit is what is told.
+    started.child.stdin?.on('error', () => {})
     // execFile ignores a `stdio` option, so stdin is a pipe; ending it at once
     // gives git end of input instead of a read that waits forever (CRTO-06).
     if (opts.input !== undefined) started.child.stdin?.end(opts.input)
