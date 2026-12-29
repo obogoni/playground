@@ -503,6 +503,128 @@
   flex: 0 0 auto;
 }
 
+/* The subagent tree under a session's row (AD-077): an exception to RAIL-12,
+   kept outside the row element. Classes here must not start with `rail-row`. */
+.subagent-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  margin: 0 7px 5px 18px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+.subagent-count {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  padding: 1px 4px 1px 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.subagent-count:hover {
+  color: var(--text);
+}
+
+.subagent-count:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.subagent-chevron {
+  display: flex;
+  transform: rotate(-90deg);
+}
+
+.subagent-chevron.open {
+  transform: none;
+}
+
+.subagent-row {
+  min-width: 0;
+}
+
+/* When a line is short of room the tool name gives way first, down to its
+   ellipsis; only then does the agent type. The mark and the time never do. The
+   huge shrink factor on the tool is what sets that order. */
+.subagent-line {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.subagent-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* No box of its own: the tool and the mark are items of the line, so they share
+   its room with the name. */
+.subagent-doing {
+  display: contents;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.subagent-doing.asking {
+  color: var(--pink);
+  font-weight: 600;
+}
+
+/* The minimum leaves room for a letter and the ellipsis; a tool name shorter than
+   it stays at the right. */
+.subagent-tool {
+  flex: 0 100000 auto;
+  min-width: 3ch;
+  margin-left: 8px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* `pre` keeps the space before ` · ` that a flex item would otherwise drop. */
+.subagent-mark {
+  flex: 0 0 auto;
+  white-space: pre;
+}
+
+.subagent-mark:first-child {
+  margin-left: 8px;
+}
+
+.subagent-time {
+  flex: 0 0 auto;
+  margin-left: 8px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.subagent-label {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* A row's context menu (HTSK-19): rendered outside the row, at the pointer,
    on the commit list's menu surface. */
 .rail-ctx-menu {

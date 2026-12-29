@@ -26,9 +26,17 @@ function event(name: string, extra: Record<string, unknown> = {}): Record<string
   }
 }
 
+/** The clock every test event runs on, in milliseconds. */
+const NOW = 1000
+
 /** Drive a fresh machine through a list of events, returning the final state. */
 function drive(...events: Record<string, unknown>[]): MachineState | null {
-  return events.reduce<MachineState | null>((state, e) => applyHookEvent(state, e), null)
+  return events.reduce<MachineState | null>((state, e) => applyHookEvent(state, e, NOW), null)
+}
+
+/** An expected live subagent started at NOW, of the type the `start` helper gives. */
+function live(id: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return { id, type: 'general-purpose', startedAt: NOW, ...extra }
 }
 
 const working = (): MachineState | null => drive(event('UserPromptSubmit'))
@@ -220,9 +228,16 @@ describe('applyHookEvent', () => {
   })
 
   it('counts each subagent by its id', () => {
-    const one = applyHookEvent(working(), event('SubagentStart', { agent_id: 'a1' }))
-    const two = applyHookEvent(one, event('SubagentStart', { agent_id: 'a2' }))
-    expect(two?.view).toEqual({ state: 'working', subagents: 2 })
+    const one = applyHookEvent(working(), event('SubagentStart', { agent_id: 'a1' }), NOW)
+    const two = applyHookEvent(one, event('SubagentStart', { agent_id: 'a2' }), NOW)
+    expect(two?.view).toEqual({
+      state: 'working',
+      subagents: 2,
+      liveSubagents: [
+        { id: 'a1', startedAt: NOW },
+        { id: 'a2', startedAt: NOW }
+      ]
+    })
     expect(applyHookEvent(two, event('SubagentStop', { agent_id: 'a1' }))?.view.subagents).toBe(1)
   })
 
@@ -237,11 +252,14 @@ describe('applyHookEvent', () => {
   })
 
   it('keeps the subagent count across a state change', () => {
-    const one = applyHookEvent(working(), event('SubagentStart', { agent_id: 'a1' }))
-    expect(applyHookEvent(one, event('PermissionRequest', { tool_name: 'Bash' }))?.view).toEqual({
+    const one = applyHookEvent(working(), event('SubagentStart', { agent_id: 'a1' }), NOW)
+    expect(
+      applyHookEvent(one, event('PermissionRequest', { tool_name: 'Bash' }), NOW)?.view
+    ).toEqual({
       state: 'needs-approval',
       tool: 'Bash',
-      subagents: 1
+      subagents: 1,
+      liveSubagents: [{ id: 'a1', startedAt: NOW }]
     })
   })
 
@@ -275,7 +293,7 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
       start('sub-1'),
       stopListing(['sub-1', 'subagent'])
     )
-    expect(after?.view).toEqual({ state: 'working', subagents: 1 })
+    expect(after?.view).toEqual({ state: 'working', subagents: 1, liveSubagents: [live('sub-1')] })
   })
 
   it('keeps working when the main agent stops while only a shell runs (ASUB-01)', () => {
@@ -312,13 +330,21 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
 
   it('waits on idle_prompt when the last Stop listed nothing, emptying the subagents (ASUB-05)', () => {
     const restarted = drive(event('UserPromptSubmit'), stopListing(), start('sub-9'))
-    expect(restarted?.view).toEqual({ state: 'waiting', subagents: 1 })
+    expect(restarted?.view).toEqual({
+      state: 'waiting',
+      subagents: 1,
+      liveSubagents: [live('sub-9')]
+    })
     expect(applyHookEvent(restarted, idle)?.view).toEqual({ state: 'waiting', subagents: 0 })
   })
 
   it('decides by the live subagents when a Stop carries no list (ASUB-16)', () => {
     const stopped = drive(event('UserPromptSubmit'), start('sub-1'), event('Stop'))
-    expect(stopped?.view).toEqual({ state: 'working', subagents: 1 })
+    expect(stopped?.view).toEqual({
+      state: 'working',
+      subagents: 1,
+      liveSubagents: [live('sub-1')]
+    })
     expect(applyHookEvent(stopped, idle)).toBe(stopped)
   })
 
@@ -334,7 +360,11 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
       start('sub-2'),
       stopListing(['sub-2', 'subagent'], ['shell-1', 'shell'])
     )
-    expect(stopped?.view).toEqual({ state: 'working', subagents: 1 })
+    expect(stopped?.view).toEqual({
+      state: 'working',
+      subagents: 1,
+      liveSubagents: [live('sub-2')]
+    })
     const afterSub2 = applyHookEvent(stopped, event('SubagentStop', { agent_id: 'sub-2' }))
     expect(afterSub2?.view.subagents).toBe(0)
   })
@@ -357,7 +387,8 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
     )
     expect(applyHookEvent(stopped, event('UserPromptSubmit'))?.view).toEqual({
       state: 'working',
-      subagents: 1
+      subagents: 1,
+      liveSubagents: [live('sub-1')]
     })
   })
 
@@ -514,7 +545,12 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
         stopListing(['sub-1', 'subagent'], ['sub-2', 'subagent']),
         ask('sub-2')
       )
-    const question = { state: 'needs-approval', tool: 'Write', subagents: 2 }
+    const question = {
+      state: 'needs-approval',
+      tool: 'Write',
+      subagents: 2,
+      liveSubagents: [live('sub-1'), live('sub-2', { tool: 'Write', asking: true })]
+    }
 
     it.each(['PreToolUse', 'PostToolUse', 'PostToolUseFailure'])(
       "ignores a side agent's %s (ASUB-18)",
@@ -533,7 +569,8 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
       expect(applyHookEvent(stopped, tool('PreToolUse', 'sub-1'))?.view).toEqual({
         state: 'working',
         tool: 'Bash',
-        subagents: 1
+        subagents: 1,
+        liveSubagents: [live('sub-1', { tool: 'Bash' })]
       })
     })
 
@@ -547,7 +584,11 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
         start('sub-1'),
         event('Elicitation', { agent_id: 'sub-1', agent_type: 'general-purpose' })
       )
-      expect(after?.view).toEqual({ state: 'needs-input', subagents: 1 })
+      expect(after?.view).toEqual({
+        state: 'needs-input',
+        subagents: 1,
+        liveSubagents: [live('sub-1', { asking: true })]
+      })
     })
 
     it.each([
@@ -578,7 +619,8 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
       )
       expect(applyHookEvent(notified, tool('PostToolUse', 'sub-2', 'Write'))?.view).toEqual({
         state: 'working',
-        subagents: 2
+        subagents: 2,
+        liveSubagents: [live('sub-1'), live('sub-2')]
       })
     })
 
@@ -613,7 +655,8 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
     it("clears to working on the asker's SubagentStop while the last Stop listed work (ASUB-08)", () => {
       expect(applyHookEvent(asked(), subagentStop('sub-2'))?.view).toEqual({
         state: 'working',
-        subagents: 1
+        subagents: 1,
+        liveSubagents: [live('sub-1')]
       })
     })
 
@@ -654,25 +697,30 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
         'PreToolUse',
         ask('sub-9'),
         tool('PreToolUse', 'sub-9', 'Read'),
-        { state: 'working', tool: 'Read', subagents: 1 }
+        {
+          state: 'working',
+          tool: 'Read',
+          subagents: 1,
+          liveSubagents: [live('sub-9', { tool: 'Read' })]
+        }
       ],
       [
         'PostToolUse',
         ask('sub-9'),
         tool('PostToolUse', 'sub-9', 'Write'),
-        { state: 'working', subagents: 1 }
+        { state: 'working', subagents: 1, liveSubagents: [live('sub-9')] }
       ],
       [
         'PostToolUseFailure',
         ask('sub-9'),
         tool('PostToolUseFailure', 'sub-9', 'Write'),
-        { state: 'working', subagents: 1 }
+        { state: 'working', subagents: 1, liveSubagents: [live('sub-9')] }
       ],
       [
         'ElicitationResult',
         event('Elicitation', { agent_id: 'sub-9', agent_type: 'general-purpose' }),
         event('ElicitationResult', { agent_id: 'sub-9', agent_type: 'general-purpose' }),
-        { state: 'working', subagents: 1 }
+        { state: 'working', subagents: 1, liveSubagents: [live('sub-9')] }
       ]
     ])(
       "maps the asker's own %s as usual, even when nothing was listed (ASUB-08)",
@@ -709,7 +757,12 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
     it('holds the question when the second agent that asked moves first', () => {
       const both = applyHookEvent(asked(), ask('sub-1', 'Edit'))
       const secondMoved = applyHookEvent(both, tool('PostToolUse', 'sub-1', 'Edit'))
-      expect(secondMoved?.view).toEqual({ state: 'needs-approval', tool: 'Edit', subagents: 2 })
+      expect(secondMoved?.view).toEqual({
+        state: 'needs-approval',
+        tool: 'Edit',
+        subagents: 2,
+        liveSubagents: [live('sub-1'), live('sub-2', { tool: 'Write', asking: true })]
+      })
       expect(applyHookEvent(secondMoved, tool('PostToolUse', 'sub-2', 'Write'))?.view.state).toBe(
         'working'
       )
@@ -727,7 +780,11 @@ describe('applyHookEvent with background work (activity-subagent-attribution)', 
 
     it('answers every pending question on a keystroke (ASUB-11)', () => {
       const answered = applyKeystroke(asked())
-      expect(answered?.view).toEqual({ state: 'working', subagents: 2 })
+      expect(answered?.view).toEqual({
+        state: 'working',
+        subagents: 2,
+        liveSubagents: [live('sub-1'), live('sub-2', { tool: 'Write' })]
+      })
       // sub-2's answered question must not hold a new one from sub-1.
       const again = applyHookEvent(answered, ask('sub-1', 'Edit'))
       expect(applyHookEvent(again, tool('PostToolUse', 'sub-1', 'Edit'))?.view.state).toBe(
