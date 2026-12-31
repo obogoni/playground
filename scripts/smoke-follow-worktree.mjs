@@ -186,7 +186,7 @@ function writeFakeClaude() {
     join(fakeBin, 'claude.cmd'),
     [
       '@echo off',
-      '>"%~dp0settings.txt" echo %~2',
+      '>"%~dp0settings.txt" echo %~4',
       '>"%~dp0token.txt" echo %PLAYGROUND_ACTIVITY_TOKEN%',
       '>"%~dp0cwd.txt" echo %CD%',
       ':idle',

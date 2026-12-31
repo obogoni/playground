@@ -11,7 +11,7 @@ import { ConfigStore } from './config-store'
 import { installDiagnostics, NOOP_DIAGNOSTICS } from './diagnostics'
 import { KnownWorktrees, type FreshWorktree } from './known-worktrees'
 import type { PtyHandle, PtyPort } from './pty-port'
-import type { SpawnPlan } from './spawn-plan'
+import type { HostShell, SpawnPlan } from './spawn-plan'
 import type { TerminalRecord } from './terminal-record'
 import { ACTIVITY_TOKEN_ENV, TASK_URL_ENV } from './claude-hook-settings'
 import {
@@ -90,6 +90,7 @@ const TASK_URL = 'http://127.0.0.1:4000/task'
 function fakeHooks(settingsPath: string | null = 'C:\\app\\hooks.json'): FakeHooks {
   const hooks: FakeHooks = {
     settingsPath,
+    mcpConfigPath: settingsPath === null ? null : 'C:\\app\\mcp.json',
     // The server publishes both at the same instant, so one never exists without the other.
     taskUrl: settingsPath === null ? null : TASK_URL,
     port: settingsPath === null ? null : 4000,
@@ -164,6 +165,8 @@ function makeManager(
     onActivityChange?: (change: ActivityChange) => void
     /** `null` builds a manager without the names dep (pre-feature wiring). */
     names?: FakeNames | null
+    /** The host shell; defaults to the one the other tests use. */
+    shell?: () => HostShell
   } = {}
 ): {
   manager: SessionManager
@@ -189,7 +192,8 @@ function makeManager(
     fsExists: opts.fsExists ?? (() => true),
     hooks,
     onActivityChange: opts.onActivityChange,
-    ...(opts.names === null ? {} : { names })
+    ...(opts.names === null ? {} : { names }),
+    ...(opts.shell ? { shell: opts.shell } : {})
   })
   return { manager, config, port, emit, hooks, names }
 }
@@ -952,7 +956,9 @@ describe('SessionManager activity hooks', () => {
 
     const view = await manager.spawn('Claude', CWD)
 
-    expect(port.handles[0].plan.autoCommand).toBe('claude --settings C:\\app\\hooks.json')
+    expect(port.handles[0].plan.autoCommand).toBe(
+      'claude --mcp-config C:\\app\\mcp.json --settings C:\\app\\hooks.json'
+    )
     const token = port.envs[0]?.[ACTIVITY_TOKEN_ENV]
     expect(token).toBeTruthy()
     expect(hooks.registered).toEqual([{ token, sessionId: view.id }])
@@ -1153,6 +1159,155 @@ describe('SessionManager activity hooks', () => {
     for (const session of config.get().sessions) {
       expect(session).not.toHaveProperty('activity')
     }
+  })
+})
+
+describe('SessionManager set_context launch (SCTX-06)', () => {
+  const MCP = '--mcp-config C:\\app\\mcp.json'
+  const SETTINGS = '--settings C:\\app\\hooks.json'
+
+  it('launches Claude with --mcp-config right before --settings and never --strict-mcp-config (SCTX-06)', async () => {
+    const { manager, port } = makeManager()
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe(`claude ${MCP} ${SETTINGS}`)
+    expect(port.handles[0].plan.autoCommand).not.toContain('--strict-mcp-config')
+  })
+
+  it('keeps the agent own --mcp-config, placed first (SCTX-06)', async () => {
+    const { manager, config, port } = makeManager()
+    config.patch({
+      agents: [{ name: 'Claude', command: 'claude', args: ['--mcp-config', 'mine.json'] }]
+    })
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe(
+      `claude --mcp-config mine.json ${MCP} ${SETTINGS}`
+    )
+  })
+
+  it('carries the tool into a fork (SCTX-06)', async () => {
+    const { manager, port } = makeManager()
+    const view = await manager.spawn('Claude', CWD)
+    manager.handleHookEvent(view.id, hookEvent('SessionStart'))
+
+    await manager.fork(view.id)
+
+    expect(port.handles[1].plan.autoCommand).toContain(`${MCP} ${SETTINGS} --resume`)
+  })
+
+  it('carries the tool into a launch with a prompt, before -- (SCTX-06)', async () => {
+    const { manager, port } = makeManager()
+
+    await manager.spawn('Claude', CWD, undefined, undefined, 'review it')
+
+    expect(port.handles[0].plan.autoCommand).toContain(`claude ${MCP} ${SETTINGS} -- `)
+  })
+
+  it('carries the tool into a respawn (SCTX-06)', async () => {
+    const { manager, port } = makeManager()
+    const view = await manager.spawn('Claude', CWD)
+    port.handles[0].emitExit(0)
+
+    await manager.respawn(view.id)
+
+    expect(port.handles[1].plan.autoCommand).toBe(`claude ${MCP} ${SETTINGS}`)
+  })
+
+  it.each([
+    ['Codex', 'codex --full-auto'],
+    ['Copilot', 'gh copilot']
+  ])('leaves %s as it is today, with no tool (SCTX-06)', async (name, line) => {
+    const { manager, port, hooks } = makeManager()
+
+    await manager.spawn(name, CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe(line)
+    expect(port.envs[0]).toBeUndefined()
+    expect(hooks.registered).toEqual([])
+  })
+
+  it('leaves an ad-hoc claude as it is today, with no tool (SCTX-06)', async () => {
+    const { manager, port } = makeManager()
+
+    await manager.spawn('Ad-hoc', CWD, 'claude')
+
+    expect(port.handles[0].plan.autoCommand).toBe('claude')
+    expect(port.envs[0]).toBeUndefined()
+  })
+
+  it('leaves a Claude with its own --settings as it is today, with no tool (SCTX-06)', async () => {
+    const { manager, config, port } = makeManager()
+    config.patch({
+      agents: [{ name: 'Claude', command: 'claude', args: ['--settings', 'mine.json'] }]
+    })
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe('claude --settings mine.json')
+    expect(port.envs[0]).toBeUndefined()
+  })
+
+  it('launches plain claude when the hook server never started (SCTX-06)', async () => {
+    const { manager, port } = makeManager({ hooks: fakeHooks(null) })
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe('claude')
+  })
+
+  it('launches plain claude with no token when the MCP config is not published (SCTX-06)', async () => {
+    const hooks = fakeHooks()
+    hooks.mcpConfigPath = null
+    const { manager, port } = makeManager({ hooks })
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe('claude')
+    expect(port.envs[0]).toBeUndefined()
+    expect(hooks.registered).toEqual([])
+  })
+
+  it.each<[string, HostShell, string]>([
+    ['cmd', 'cmd', `claude --mcp-config "/a b/m.json" --settings /h/s.json`],
+    ['pwsh', 'pwsh', `claude --mcp-config '/a b/m.json' --settings /h/s.json`],
+    [
+      'posix',
+      { kind: 'posix', path: '/bin/bash' },
+      `claude --mcp-config '/a b/m.json' --settings /h/s.json`
+    ],
+    [
+      'fish',
+      { kind: 'fish', path: '/usr/bin/fish' },
+      `claude --mcp-config '/a b/m.json' --settings /h/s.json`
+    ]
+  ])('keeps a path with a space one argument under %s (SCTX-06)', async (_label, shell, line) => {
+    const hooks = fakeHooks()
+    hooks.settingsPath = '/h/s.json'
+    hooks.mcpConfigPath = '/a b/m.json'
+    const { manager, port } = makeManager({ hooks, shell: () => shell })
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe(line)
+  })
+
+  it('starts no event for a Claude session that never calls the tool (SCTX-08)', async () => {
+    const { manager, port, emit } = makeManager()
+    const view = await manager.spawn('Claude', CWD)
+    expect(Object.keys(port.envs[0] ?? {}).sort()).toEqual(
+      [ACTIVITY_TOKEN_ENV, TASK_URL_ENV].sort()
+    )
+    const before = emit.events.length
+
+    manager.handleHookEvent(view.id, hookEvent('Stop'))
+
+    const channels = emit.events.slice(before).map((e) => e.channel)
+    expect(channels).not.toContain('session:task')
+    expect(channels).not.toContain('session:followed')
+    expect(channels).not.toContain('session:pr-reported')
   })
 })
 
@@ -1554,7 +1709,7 @@ describe('SessionManager spawn with a prompt', () => {
     const view = await manager.spawn('Claude', CWD, undefined, undefined, PROMPT)
 
     expect(port.handles[0].plan.autoCommand).toBe(
-      MOVE_PROMPT + '& claude --settings C:\\app\\hooks.json -- $p'
+      MOVE_PROMPT + '& claude --mcp-config C:\\app\\mcp.json --settings C:\\app\\hooks.json -- $p'
     )
     const token = port.envs[0]?.[ACTIVITY_TOKEN_ENV]
     expect(token).toBeTruthy()
@@ -1602,7 +1757,9 @@ describe('SessionManager spawn with a prompt', () => {
     await manager.respawn(view.id)
 
     expect(port.handles[1].plan.file).toBe('cmd.exe')
-    expect(port.handles[1].plan.autoCommand).toBe('claude --settings C:\\app\\hooks.json')
+    expect(port.handles[1].plan.autoCommand).toBe(
+      'claude --mcp-config C:\\app\\mcp.json --settings C:\\app\\hooks.json'
+    )
     expect(port.envs[1]).not.toHaveProperty('PLAYGROUND_PROMPT')
   })
 
@@ -2492,7 +2649,11 @@ describe('SessionManager follows the worktree the agent edits (SFWT)', () => {
     })
 
     it.each([
-      ['a folder in no known worktree', 'D:\\other\\x', (): FakeWorktrees => fakeWorktrees([ROOT, FIX])],
+      [
+        'a folder in no known worktree',
+        'D:\\other\\x',
+        (): FakeWorktrees => fakeWorktrees([ROOT, FIX])
+      ],
       [
         'a folder whose listing fails',
         LAUNCH,
@@ -2509,7 +2670,9 @@ describe('SessionManager follows the worktree the agent edits (SFWT)', () => {
 
       await h.manager.reportContext(view.id, { pr: 42 })
 
-      expect(prNotices(h.emit)).toEqual([{ id: view.id, worktreePath: launch, taskId: null, pr: 42 }])
+      expect(prNotices(h.emit)).toEqual([
+        { id: view.id, worktreePath: launch, taskId: null, pr: 42 }
+      ])
     })
 
     it('names the linked task when the session follows no worktree (SCTX-23)', async () => {
@@ -2667,7 +2830,7 @@ describe('SessionManager fork eligibility (FORK-09, FORK-10, FORK-11)', () => {
 
 describe('SessionManager fork (FORK)', () => {
   const CLAUDE_ID = 'claude-side-id'
-  const HOOKED = 'claude --settings C:\\app\\hooks.json'
+  const HOOKED = 'claude --mcp-config C:\\app\\mcp.json --settings C:\\app\\hooks.json'
   const LINK: SessionTask = { id: 4821, title: 'Fix login' }
   const persisted = (config: ConfigStore, id: string): PersistedSession | undefined =>
     config.get().sessions.find((s) => s.id === id)
@@ -2703,7 +2866,7 @@ describe('SessionManager fork (FORK)', () => {
     await h.manager.fork(src)
 
     expect(h.port.handles[1].plan.autoCommand).toBe(
-      `claude --model opus --settings C:\\app\\hooks.json --resume ${CLAUDE_ID} --fork-session`
+      `claude --model opus --mcp-config C:\\app\\mcp.json --settings C:\\app\\hooks.json --resume ${CLAUDE_ID} --fork-session`
     )
   })
 

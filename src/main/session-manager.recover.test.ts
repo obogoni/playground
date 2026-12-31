@@ -82,6 +82,7 @@ function setup(
     fsExists: () => true,
     hooks: {
       settingsPath: '/hooks.json',
+      mcpConfigPath: '/mcp.json',
       taskUrl: null,
       port: opts.port ?? 4000,
       register: (token, id) => log.registered.push(`${token}:${id}`),

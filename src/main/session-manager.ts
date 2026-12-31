@@ -52,6 +52,8 @@ export interface ActivityHooks {
   /** Generated `--settings` file; `null` when the server never started, which
    *  degrades every session to the pre-feature rendering (ACTV-29). */
   settingsPath: string | null
+  /** Generated `--mcp-config` file, published together with `settingsPath`; `null` until then (SCTX-06). */
+  mcpConfigPath: string | null
   /** The server's task link url, published with `settingsPath`; `null` until then (ATSK-01). */
   taskUrl: string | null
   /** The port the settings file points at; `null` until the server listens (HCS-32). */
@@ -874,13 +876,20 @@ export class SessionManager {
   #hookable(agent: AgentDef): boolean {
     return (
       this.deps.hooks?.settingsPath != null &&
+      this.deps.hooks?.mcpConfigPath != null &&
       commandKey(agent.command) === HOOKED_COMMAND &&
       !agent.args.includes('--settings')
     )
   }
 
   #withHookSettings(agent: AgentDef): AgentDef {
-    return { ...agent, args: [...agent.args, '--settings', this.deps.hooks!.settingsPath!] }
+    const hooks = this.deps.hooks!
+    // `--mcp-config` takes several values, so it comes before `--settings` and is
+    // never last. `--strict-mcp-config` is never passed: the user's own servers keep working.
+    return {
+      ...agent,
+      args: [...agent.args, '--mcp-config', hooks.mcpConfigPath!, '--settings', hooks.settingsPath!]
+    }
   }
 
   /**
