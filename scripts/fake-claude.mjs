@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-/* Stands in for Claude Code in the herdr-sessions smoke: same launch (`claude
- * --settings <file>`), same hooks (HTTP posts to the url in that file, with the
+/* Stands in for Claude Code in the herdr-sessions and set-context smokes: same launch
+ * (`claude --mcp-config <file> --settings <file>`), same hooks (HTTP posts to the url in that file, with the
  * token from the environment), a transcript of the same shape, and `claude agents
  * --json`. It never talks to Anthropic and needs no sign-in.
  *
@@ -11,7 +11,10 @@
  *   tool        a tool call starts            end       the turn ends
  *   child       start a process of its own session (setsid)
  *   tick        print a numbered line every 100 ms from now on
+ *   context <json>  call `set_context` with these arguments (set-context smoke)
  *   exit <c>    end with that code
+ * With `--mcp-config` it opens the `playground` server as Claude Code does, and writes
+ * each answer, one JSON per line, to `<dir>/<pid>.mcp` and `<dir>/<pid>.context`.
  * `<dir>/<pid>.do` with one of them runs it without the terminal.
  */
 import { spawn } from 'node:child_process'
@@ -89,7 +92,54 @@ const hook = async (event, extra = {}) => {
   }
 }
 
+/** The `playground` server of `--mcp-config`, with the token Claude Code would put in. */
+const mcpAt = args.indexOf('--mcp-config')
+const mcp =
+  mcpAt === -1 ? null : JSON.parse(readFileSync(args[mcpAt + 1], 'utf8')).mcpServers.playground
+let mcpId = 0
+/** One request; without `id` it is a notification. The result says what came back, or why not. */
+const mcpPost = async (method, params, { version, notify = false } = {}) => {
+  try {
+    const res = await fetch(mcp.url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...(version ? { 'mcp-protocol-version': version } : {}),
+        ...Object.fromEntries(
+          Object.entries(mcp.headers).map(([name, value]) => [
+            name,
+            value.replace(/\$\{(\w+)\}/g, (_, key) => process.env[key] ?? '')
+          ])
+        )
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', ...(notify ? {} : { id: ++mcpId }), method, params })
+    })
+    const text = await res.text()
+    return { method, status: res.status, body: text === '' ? null : JSON.parse(text) }
+  } catch (err) {
+    return { method, status: null, error: err.cause?.code ?? err.message }
+  }
+}
+const HANDSHAKE = '2025-11-25'
+/** What Claude Code 2.1.358 sends: `server/discover`, and the handshake after its `400`. */
+const mcpOpen = async () => {
+  const log = (answer) => appendFileSync(join(dir, `${pid}.mcp`), JSON.stringify(answer) + '\n')
+  const discover = await mcpPost('server/discover', {}, { version: '2026-07-28' })
+  log(discover)
+  if (discover.status !== 400) return
+  const clientInfo = { name: 'fake-claude', version: '0' }
+  log(await mcpPost('initialize', { protocolVersion: HANDSHAKE, capabilities: {}, clientInfo }, {}))
+  log(await mcpPost('notifications/initialized', {}, { version: HANDSHAKE, notify: true }))
+  log(await mcpPost('tools/list', {}, { version: HANDSHAKE }))
+}
+
 const commands = {
+  context: async (...json) => {
+    const params = { name: 'set_context', arguments: JSON.parse(json.join(' ')) }
+    const answer = await mcpPost('tools/call', params, { version: HANDSHAKE })
+    appendFileSync(join(dir, `${pid}.context`), JSON.stringify(answer) + '\n')
+  },
   burst: (n) => {
     for (let i = 0; i < Number(n); i++) print('burst')
   },
@@ -133,6 +183,7 @@ print(
   `agent ${pid} ${args.includes('--') ? args[args.indexOf('--') + 1] : 'ready'} in ${process.stdout.columns}x${process.stdout.rows}`
 )
 await hook('SessionStart', { source: 'startup' })
+if (mcp) await mcpOpen()
 createInterface({ input: process.stdin }).on('line', run)
 process.stdout.on('resize', () => print(`resized ${process.stdout.columns}x${process.stdout.rows}`))
 // Windows tells a program of a new size only while it reads raw keys.

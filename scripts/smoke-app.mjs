@@ -155,7 +155,10 @@ function endAllOf(home) {
   }
 }
 
-/** Launches the built app on `place`; `close` quits it and removes the folder. */
+/**
+ * Launches the built app on `place`; `close` quits it and removes the folder. `kill`
+ * ends the app alone, as a crash does, and leaves the folder for another launch.
+ */
 export async function launch(place, extraEnv = {}) {
   const port = Number(process.env.SMOKE_PORT) || 9500 + (process.pid % 400) * 2
   // Off Windows the profile, herdr-core and the shell's start-up files are this home's.
@@ -214,13 +217,19 @@ export async function launch(place, extraEnv = {}) {
     // Windows holds a watched folder for a moment after its process ends.
     else rmSync(place.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
   }
+  const kill = async () => {
+    child.kill('SIGKILL')
+    await exited
+    page?.close()
+    main?.close()
+  }
   let page = null
   let main = null
   try {
     page = await connect(port, (t) => t.type === 'page')
     main = await connect(port + 1, () => true)
     await until(() => page.evaluate(`document.querySelector('.topbar') !== null`), 'the top bar')
-    return { page, main, close }
+    return { page, main, close, kill }
   } catch (err) {
     await close()
     throw err
