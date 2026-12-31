@@ -380,3 +380,70 @@ describe('KnownWorktrees.resolveFresh', () => {
     expect(h.errors).toEqual([failure])
   })
 })
+
+describe('KnownWorktrees.resolveAnywhere', () => {
+  const OUT_LIST = 'D:\\outside\\x'
+  const OUT_FILE = 'D:\\outside\\x\\src\\a.ts'
+  const failure = new Error('git worktree list failed')
+
+  it('lists every registered workspace and finds a path outside all of them (SCTX-20, SCTX-29)', async () => {
+    const h = setup(
+      (ws) => Promise.resolve(ws === BETA ? [OUT_LIST] : []),
+      () => [ACME, BETA]
+    )
+    expect(await h.known.resolveAnywhere(OUT_FILE)).toEqual({ kind: 'found', path: OUT_LIST })
+    expect(h.rereads).toEqual([ACME, BETA])
+    // The listing joins the cache, so match finds it from now on.
+    expect(h.known.match(OUT_FILE)).toBe(OUT_LIST)
+  })
+
+  it('answers unknown, and logs nothing, when no workspace lists the path (SCTX-13)', async () => {
+    const h = setup(
+      () => Promise.resolve([]),
+      () => [ACME, BETA]
+    )
+    expect(await h.known.resolveAnywhere(OUT_FILE)).toEqual({ kind: 'unknown' })
+    expect(h.rereads).toEqual([ACME, BETA])
+    expect(h.errors).toEqual([])
+  })
+
+  it('answers failed and logs the error when a re-read rejects and no workspace lists the path (SCTX-13)', async () => {
+    const h = setup(
+      (ws) => (ws === ACME ? Promise.reject(failure) : Promise.resolve([])),
+      () => [ACME, BETA]
+    )
+    expect(await h.known.resolveAnywhere(OUT_FILE)).toEqual({ kind: 'failed' })
+    expect(h.errors).toEqual([failure])
+  })
+
+  it('answers unknown without listing when no workspace is registered (SCTX-13)', async () => {
+    const h = setup(
+      () => Promise.resolve([OUT_LIST]),
+      () => []
+    )
+    expect(await h.known.resolveAnywhere(OUT_FILE)).toEqual({ kind: 'unknown' })
+    expect(h.rereads).toEqual([])
+  })
+
+  it('waits for a re-read in flight, then lists again (SCTX-20)', async () => {
+    const first = deferred<string[]>()
+    let calls = 0
+    const h = setup(
+      () => {
+        calls += 1
+        return calls === 1 ? first.promise : Promise.resolve([OUT_LIST])
+      },
+      () => [ACME]
+    )
+    h.known.replace({ workspaces: [ACME], worktrees: [] })
+    // A miss inside ACME starts its re-read, which the next call must wait for.
+    const running = h.known.resolve('D:\\work\\acme\\outra\\y.ts')
+    const fresh = h.known.resolveAnywhere(OUT_FILE)
+    await flush()
+    expect(h.rereads).toEqual([ACME])
+    first.resolve([])
+    await running
+    expect(await fresh).toEqual({ kind: 'found', path: OUT_LIST })
+    expect(h.rereads).toEqual([ACME, ACME])
+  })
+})

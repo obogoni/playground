@@ -8,8 +8,8 @@ export interface KnownWorktreesDeps {
   reread: (workspacePath: string, repoFailed: (err: unknown) => void) => Promise<string[]>
   logError: (err: unknown) => void
   /**
-   * The folders of the registered workspaces. Only `resolveFresh` reads them, because it
-   * can run before the first tree build (SCTX-29).
+   * The folders of the registered workspaces. Only `resolveFresh` and `resolveAnywhere` read
+   * them, because they can run before the first tree build (SCTX-29).
    */
   workspaces?: () => string[]
 }
@@ -33,8 +33,8 @@ interface Listing {
  * just created before the tree is ever refreshed (SFWT-12). At most one re-read
  * runs at a time: a miss while one is in flight awaits it (SFWT-13). A failed
  * re-read is logged and resolves to null (SFWT-14).
- * `resolveFresh` always lists again, never trusts a listing that began before it,
- * and answers from that listing alone (SCTX-13, SCTX-20, SCTX-29).
+ * `resolveFresh` and `resolveAnywhere` always list again, never trust a listing that began
+ * before them, and answer from that listing alone (SCTX-13, SCTX-20, SCTX-21, SCTX-29).
  */
 export class KnownWorktrees {
   #workspaces: string[] = []
@@ -74,16 +74,31 @@ export class KnownWorktrees {
    * answers from that listing. It never trusts a listing that began before it: a
    * listing in flight is awaited first, and this call checks again when it wakes.
    */
-  async resolveFresh(path: string, launchFolder: string): Promise<FreshWorktree> {
+  resolveFresh(path: string, launchFolder: string): Promise<FreshWorktree> {
+    return this.#listAndFind(path, (registered) =>
+      [path, launchFolder].flatMap((target) => deepestContaining(registered, target) ?? [])
+    )
+  }
+
+  /**
+   * Lists again every registered workspace, then answers from that listing. Serves a worktree
+   * that git keeps outside all of them, when the launch folder is outside too, so nothing
+   * says which workspace lists it (SCTX-20, SCTX-21).
+   */
+  resolveAnywhere(path: string): Promise<FreshWorktree> {
+    return this.#listAndFind(path, (registered) => registered)
+  }
+
+  /** The listing behind both answers: `pick` chooses which registered workspaces to list. */
+  async #listAndFind(
+    path: string,
+    pick: (registered: string[]) => string[]
+  ): Promise<FreshWorktree> {
     // Another call may have started its own listing while this one waited, so check again on waking.
     while (this.#inflight !== null) await this.#inflight
     // No await between the loop and the assignment below: the check and the claim are one step.
     const registered = [...(this.deps.workspaces?.() ?? []), ...this.#workspaces]
-    const workspaces = new Set<string>()
-    for (const target of [path, launchFolder]) {
-      const workspace = deepestContaining(registered, target)
-      if (workspace !== null) workspaces.add(workspace)
-    }
+    const workspaces = new Set(pick(registered))
     if (workspaces.size === 0) return { kind: 'unknown' }
     const listing = this.#rereadEach([...workspaces]).finally(() => {
       this.#inflight = null

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
+import { basename, normalize } from 'node:path'
 import { commandKey } from '../shared/command-key'
 import type { PersistedSession, SessionStatus, SessionView } from '../shared/config'
 import type { IpcEvent, IpcEvents } from '../shared/ipc-contract'
@@ -22,7 +22,15 @@ import { isInterruptKey, isKeystroke } from './keystroke'
 import type { KnownWorktrees } from './known-worktrees'
 import type { ToolAnswer } from './mcp-protocol'
 import type { PtyExit, PtyHandle, PtyPort, RecoveredTerminal } from './pty-port'
-import { NOT_RUNNING, readContext, refusal, updated } from './session-context'
+import {
+  LISTING_FAILED,
+  NOT_RUNNING,
+  missingPath,
+  readContext,
+  refusal,
+  unknownWorktree,
+  updated
+} from './session-context'
 import { SessionRingBuffer } from './session-ring-buffer'
 import { PROMPT_MAX_CHARS } from '../shared/prompt-template'
 import type { TerminalRecord } from './terminal-record'
@@ -81,8 +89,11 @@ export interface SessionManagerDeps {
   names?: SessionNames
   /** Told when a session's PTY starts and ends (the time tracker, AD-021); absent = no observer. */
   lifecycle?: SessionLifecycle
-  /** Resolves an edited file to a known worktree (SFWT-01); absent = no session follows one. */
-  worktrees?: Pick<KnownWorktrees, 'match' | 'resolve'>
+  /**
+   * Resolves an edited file, or a worktree the agent reports, to a known worktree (SFWT-01,
+   * SCTX-20); absent = no session follows one.
+   */
+  worktrees?: Pick<KnownWorktrees, 'match' | 'resolve' | 'resolveFresh' | 'resolveAnywhere'>
   /** What sessions are hosted in; absent = the shell chosen in Settings. */
   shell?: () => HostShell
   /** What the end of a Claude transcript says about its turn (HCS-10); absent = never read. */
@@ -395,20 +406,60 @@ export class SessionManager {
     return answer
   }
 
-  /** The checks and the change of one report, run in the session's chain (SCTX-14, SCTX-15). */
-  #applyReport(session: RunningSession, args: unknown): ToolAnswer {
+  /**
+   * The checks and the change of one report, run in the session's chain (SCTX-14, SCTX-15).
+   * A report that names a worktree lists the worktrees again here, inside the chain, so
+   * this is the only call that can move a session back to its launch folder (SCTX-20, SCTX-21).
+   */
+  async #applyReport(session: RunningSession, args: unknown): Promise<ToolAnswer> {
     const { id } = session.meta
     // Checked first: a run that ended, or was replaced, takes no report (SCTX-15).
     if (this.#running.get(id) !== session) return { text: NOT_RUNNING, isError: true }
     const read = readContext(args)
+    const sent = read.report.worktree
+    if (sent !== undefined) {
+      const found = await this.#findReported(sent, session.meta.cwd)
+      // The session may have stopped or been replaced while it listed: then nothing changes (SCTX-15).
+      // From here to the end of this method there is no await.
+      if (this.#running.get(id) !== session) return { text: NOT_RUNNING, isError: true }
+      if ('path' in found) read.report.worktree = found.path
+      else read.problems.push({ field: 'worktree', reason: found.reason })
+    }
     const refused = refusal(read)
     if (refused !== null) return { text: refused, isError: true }
-    const { taskId } = read.report
+    const { taskId, worktree } = read.report
     // The same task the session already has changes nothing and tells nobody (SCTX-19).
     if (taskId !== undefined && taskId !== session.meta.task?.id) {
       this.#linkReported(id, { id: taskId, title: null })
     }
+    // The launch folder's own worktree sends the session back there (SCTX-21). The match is
+    // read after the listing, because the cache may have been empty before it (SCTX-29).
+    // A worktree the session already follows changes nothing and tells nobody (SCTX-22).
+    if (worktree !== undefined) {
+      const target = worktree === this.deps.worktrees?.match(session.meta.cwd) ? null : worktree
+      if (target !== (session.meta.followedPath ?? null)) this.#setFollowed(id, target)
+    }
     return { text: updated(read.report), isError: false }
+  }
+
+  /**
+   * Finds the worktree a report names, listing the workspaces again (SCTX-13, SCTX-20). The
+   * comparison is textual, so the path is normalized; the refusal names the path as sent.
+   */
+  async #findReported(
+    sent: string,
+    launchFolder: string
+  ): Promise<{ path: string } | { reason: string }> {
+    const path = normalize(sent)
+    if (!this.deps.fsExists(path)) return { reason: missingPath(sent) }
+    const worktrees = this.deps.worktrees
+    if (!worktrees) return { reason: LISTING_FAILED }
+    let fresh = await worktrees.resolveFresh(path, launchFolder)
+    // The launch folder may itself be a worktree outside every workspace: then the first listing
+    // holds nothing for it, so list every workspace before refusing (SCTX-20, SCTX-21).
+    if (fresh.kind === 'unknown') fresh = await worktrees.resolveAnywhere(path)
+    if (fresh.kind === 'found') return { path: fresh.path }
+    return { reason: fresh.kind === 'unknown' ? unknownWorktree(sent) : LISTING_FAILED }
   }
 
   /** Link a reported task the way the picker does, then tell the background listener. */

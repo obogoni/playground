@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, normalize } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SEEDED_AGENTS } from '../shared/agents'
 import type { PersistedSession } from '../shared/config'
@@ -9,6 +9,7 @@ import { deepestContaining } from '../shared/worktree-match'
 import type { ActivityChange } from './activity-notification'
 import { ConfigStore } from './config-store'
 import { installDiagnostics, NOOP_DIAGNOSTICS } from './diagnostics'
+import { KnownWorktrees, type FreshWorktree } from './known-worktrees'
 import type { PtyHandle, PtyPort } from './pty-port'
 import type { SpawnPlan } from './spawn-plan'
 import type { TerminalRecord } from './terminal-record'
@@ -18,6 +19,7 @@ import {
   SESSION_EXIT_WAIT_MS,
   type ActivityHooks,
   type EmitFn,
+  type SessionManagerDeps,
   type SessionNames
 } from './session-manager'
 
@@ -1644,25 +1646,50 @@ describe('SessionManager follows the worktree the agent edits (SFWT)', () => {
   const API_FILE = 'D:\\work\\acme\\.wt-api-4822-rate-limit\\src\\limit.ts'
   const LINK: SessionTask = { id: 4821, title: 'Fix login' }
 
-  /** `match`/`resolve` over a fixed list; a worktree in `slow` answers once its promise settles. */
+  /**
+   * `match`/`resolve` over a fixed list; a worktree in `slow` answers once its promise settles.
+   * `resolveFresh` lists again: the `unlisted` paths exist on disk and appear only then.
+   */
   interface FakeWorktrees {
     paths: string[]
     slow: Map<string, Promise<void>>
+    /** Exist on disk, but only a fresh listing finds them. */
+    unlisted: string[]
+    /** Makes `resolveFresh` fail its listing for a path it does not find. */
+    failing: boolean
+    /** The arguments of each `resolveFresh` call. */
+    asked: Array<[string, string]>
     match(path: string): string | null
     resolve(path: string): Promise<string | null>
+    resolveFresh(path: string, launchFolder: string): Promise<FreshWorktree>
+    resolveAnywhere(path: string): Promise<FreshWorktree>
   }
 
   function fakeWorktrees(paths: string[]): FakeWorktrees {
     const fake: FakeWorktrees = {
       paths,
       slow: new Map(),
+      unlisted: [],
+      failing: false,
+      asked: [],
       match: (path) => deepestContaining(fake.paths, path),
       resolve: async (path) => {
         const hit = deepestContaining(fake.paths, path)
         const gate = hit === null ? undefined : fake.slow.get(hit)
         if (gate) await gate
         return hit
-      }
+      },
+      resolveFresh: async (path, launchFolder) => {
+        fake.asked.push([path, launchFolder])
+        fake.paths = [...fake.paths, ...fake.unlisted]
+        fake.unlisted = []
+        const hit = deepestContaining(fake.paths, path)
+        const gate = hit === null ? undefined : fake.slow.get(hit)
+        if (gate) await gate
+        if (hit !== null) return { kind: 'found', path: hit }
+        return { kind: fake.failing ? 'failed' : 'unknown' }
+      },
+      resolveAnywhere: async () => ({ kind: 'unknown' })
     }
     return fake
   }
@@ -1672,7 +1699,7 @@ describe('SessionManager follows the worktree the agent edits (SFWT)', () => {
       seed?: PersistedSession[]
       fsExists?: (path: string) => boolean
       /** `null` builds a manager without the worktrees dep (feature off). */
-      worktrees?: FakeWorktrees | null
+      worktrees?: NonNullable<SessionManagerDeps['worktrees']> | null
       onActivityChange?: (change: ActivityChange) => void
     } = {}
   ): {
@@ -1974,6 +2001,449 @@ describe('SessionManager follows the worktree the agent edits (SFWT)', () => {
     expect(followedEvents(h.emit)).toEqual([])
     expect(h.followed).toEqual([])
   })
+
+  describe('when the agent reports a worktree (SCTX)', () => {
+    const SUB = `${FIX}\\src`
+    const MISSING = 'D:\\nowhere\\x'
+    const OUTSIDE = 'D:\\other\\x'
+    const NOT_RUNNING = 'Playground is not running this session. Nothing was changed.'
+
+    /** Reports `API` while its listing is held, stops the session, and maybe respawns it. */
+    async function listingThatStops(
+      args: Record<string, unknown>,
+      respawn: boolean
+    ): Promise<{
+      h: ReturnType<typeof following>
+      id: string
+      answer: { text: string; isError: boolean }
+    }> {
+      const worktrees = fakeWorktrees([ROOT, FIX, API])
+      let release!: () => void
+      worktrees.slow.set(
+        API,
+        new Promise<void>((resolve) => {
+          release = resolve
+        })
+      )
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+      const answer = h.manager.reportContext(view.id, args)
+      await settle()
+      expect(worktrees.asked).toEqual([[API, ROOT]])
+      const stopping = h.manager.stop(view.id)
+      h.port.handles[0].emitExit(0)
+      await stopping
+      if (respawn) await h.manager.respawn(view.id)
+      release()
+      return { h, id: view.id, answer: await answer }
+    }
+
+    it('moves the session to the reported worktree before any edit, and answers with its path (SCTX-20)', async () => {
+      const worktrees = fakeWorktrees([ROOT])
+      worktrees.unlisted = [FIX]
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, { worktree: SUB, taskId: 12345 })
+
+      expect(answer).toEqual({
+        text: `Playground updated: task #12345, worktree ${FIX}.`,
+        isError: false
+      })
+      expect(persisted(h.config, view.id)?.followedPath).toBe(FIX)
+      expect(persisted(h.config, view.id)?.task).toEqual({ id: 12345, title: null })
+      expect(followedEvents(h.emit)).toEqual([{ id: view.id, followedPath: FIX }])
+      expect(h.followed).toEqual([[view.id, FIX]])
+    })
+
+    it('lists the worktrees again on every report, asking with the launch folder (SCTX-20)', async () => {
+      const worktrees = fakeWorktrees([ROOT, FIX, API])
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      await h.manager.reportContext(view.id, { worktree: FIX })
+      await h.manager.reportContext(view.id, { worktree: API })
+
+      expect(worktrees.asked).toEqual([
+        [FIX, ROOT],
+        [API, ROOT]
+      ])
+    })
+
+    it('takes a path with .. to the worktree it leads to (SCTX-20)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, {
+        worktree: 'D:/work/acme/.wt-app-4821-fix-login/../.wt-api-4822-rate-limit'
+      })
+
+      expect(answer).toEqual({ text: `Playground updated: worktree ${API}.`, isError: false })
+      expect(persisted(h.config, view.id)?.followedPath).toBe(API)
+      expect(h.followed).toEqual([[view.id, API]])
+    })
+
+    it.each([
+      ['no worktree', { taskId: 1 }],
+      ['a worktree that is not absolute', { worktree: 'repo' }],
+      ['a worktree missing from disk', { worktree: MISSING }]
+    ])('lists nothing for a report with %s (SCTX-20)', async (_label, args) => {
+      const worktrees = fakeWorktrees([ROOT, FIX, API])
+      const h = following({ worktrees, fsExists: (path) => path !== MISSING })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      await h.manager.reportContext(view.id, args)
+
+      expect(worktrees.asked).toEqual([])
+      expect(h.followed).toEqual([])
+      expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+    })
+
+    it('moves the session back to its launch folder when the agent reports it (SCTX-21)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+      await h.manager.reportContext(view.id, { worktree: FIX })
+
+      const answer = await h.manager.reportContext(view.id, { worktree: ROOT })
+
+      expect(answer).toEqual({ text: `Playground updated: worktree ${ROOT}.`, isError: false })
+      expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+      expect(followedEvents(h.emit)).toEqual([
+        { id: view.id, followedPath: FIX },
+        { id: view.id, followedPath: null }
+      ])
+      expect(h.followed).toEqual([
+        [view.id, FIX],
+        [view.id, null]
+      ])
+    })
+
+    it('does not move back when the agent only edits in the launch worktree (SCTX-21)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+      await h.manager.reportContext(view.id, { worktree: FIX })
+
+      h.manager.handleHookEvent(view.id, edit('Edit', 'D:\\work\\acme\\README.md'))
+      await settle()
+
+      expect(persisted(h.config, view.id)?.followedPath).toBe(FIX)
+      expect(h.followed).toEqual([[view.id, FIX]])
+    })
+
+    it('moves a session to a third worktree the agent edits after a report moved it (SCTX-21)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+      await h.manager.reportContext(view.id, { worktree: FIX })
+
+      h.manager.handleHookEvent(view.id, edit('Edit', API_FILE))
+      await settle()
+
+      expect(persisted(h.config, view.id)?.followedPath).toBe(API)
+      expect(h.followed).toEqual([
+        [view.id, FIX],
+        [view.id, API]
+      ])
+    })
+
+    it('answers the same and changes nothing for the worktree already followed (SCTX-22)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+      await h.manager.reportContext(view.id, { worktree: FIX })
+      const patch = vi.spyOn(h.config, 'patch')
+
+      const answer = await h.manager.reportContext(view.id, { worktree: FIX })
+
+      expect(answer).toEqual({ text: `Playground updated: worktree ${FIX}.`, isError: false })
+      expect(followedEvents(h.emit)).toEqual([{ id: view.id, followedPath: FIX }])
+      expect(h.followed).toEqual([[view.id, FIX]])
+      expect(patch).not.toHaveBeenCalled()
+    })
+
+    it('answers the same and changes nothing for the launch folder the session is in (SCTX-22)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+      const patch = vi.spyOn(h.config, 'patch')
+
+      const answer = await h.manager.reportContext(view.id, { worktree: ROOT })
+
+      expect(answer).toEqual({ text: `Playground updated: worktree ${ROOT}.`, isError: false })
+      expect(followedEvents(h.emit)).toEqual([])
+      expect(h.followed).toEqual([])
+      expect(patch).not.toHaveBeenCalled()
+    })
+
+    it('decides the launch folder from a listing made for the report, not an empty memory (SCTX-29)', async () => {
+      const worktrees = fakeWorktrees([])
+      worktrees.unlisted = [ROOT, FIX]
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const home = await h.manager.reportContext(view.id, { worktree: ROOT })
+
+      expect(home).toEqual({ text: `Playground updated: worktree ${ROOT}.`, isError: false })
+      expect(h.followed).toEqual([])
+      await h.manager.reportContext(view.id, { worktree: FIX })
+      expect(h.followed).toEqual([[view.id, FIX]])
+    })
+
+    it('refuses a path missing from disk, and changes nothing (SCTX-13)', async () => {
+      const h = following({ fsExists: (path) => path !== MISSING })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, { worktree: MISSING })
+
+      expect(answer).toEqual({
+        text: `worktree: ${MISSING} does not exist. Nothing was changed.`,
+        isError: true
+      })
+      expect(h.followed).toEqual([])
+      expect(followedEvents(h.emit)).toEqual([])
+    })
+
+    it('refuses a path in no known worktree, and changes nothing (SCTX-13)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, { worktree: OUTSIDE })
+
+      expect(answer).toEqual({
+        text: `worktree: ${OUTSIDE} is not in a worktree Playground knows. Send the path as "git worktree list" prints it. Nothing was changed.`,
+        isError: true
+      })
+      expect(h.followed).toEqual([])
+    })
+
+    it('refuses a path when the listing failed, and changes nothing (SCTX-13)', async () => {
+      const worktrees = fakeWorktrees([ROOT, FIX, API])
+      worktrees.failing = true
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, { worktree: OUTSIDE })
+
+      expect(answer).toEqual({
+        text: 'worktree: Playground could not list the worktrees. Nothing was changed.',
+        isError: true
+      })
+      expect(h.followed).toEqual([])
+    })
+
+    it('refuses a path when the manager has no worktrees, and changes nothing (SCTX-13)', async () => {
+      const h = following({ worktrees: null })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, { worktree: OUTSIDE })
+
+      expect(answer).toEqual({
+        text: 'worktree: Playground could not list the worktrees. Nothing was changed.',
+        isError: true
+      })
+      expect(h.followed).toEqual([])
+    })
+
+    it('names a refused path with .. as the agent sent it (SCTX-13)', async () => {
+      const sent = 'D:/other/../elsewhere'
+      const missing = normalize('D:/elsewhere')
+      const gone = following({ fsExists: (path) => path !== missing })
+      const goneView = await gone.manager.spawn('Claude', ROOT)
+      expect(await gone.manager.reportContext(goneView.id, { worktree: sent })).toEqual({
+        text: `worktree: ${sent} does not exist. Nothing was changed.`,
+        isError: true
+      })
+
+      const unknown = following()
+      const unknownView = await unknown.manager.spawn('Claude', ROOT)
+      expect(await unknown.manager.reportContext(unknownView.id, { worktree: sent })).toEqual({
+        text: `worktree: ${sent} is not in a worktree Playground knows. Send the path as "git worktree list" prints it. Nothing was changed.`,
+        isError: true
+      })
+    })
+
+    it('refuses the whole call, the task included, when the reported worktree is missing (SCTX-14)', async () => {
+      const h = following({ fsExists: (path) => path !== MISSING })
+      const view = await h.manager.spawn('Claude', ROOT, undefined, LINK)
+
+      const answer = await h.manager.reportContext(view.id, {
+        taskId: 12345,
+        worktree: MISSING,
+        pr: 0
+      })
+
+      expect(answer).toEqual({
+        text: `worktree: ${MISSING} does not exist. pr: must be a positive whole number. Nothing was changed.`,
+        isError: true
+      })
+      expect(persisted(h.config, view.id)?.task).toEqual(LINK)
+      expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+      expect(h.taskChanges).toEqual([])
+      expect(h.followed).toEqual([])
+    })
+
+    it('refuses a reachable worktree with a bad pr, and moves nothing or links no task (SCTX-14)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, {
+        taskId: 12345,
+        worktree: FIX,
+        pr: 0
+      })
+
+      expect(answer).toEqual({
+        text: 'pr: must be a positive whole number. Nothing was changed.',
+        isError: true
+      })
+      expect(persisted(h.config, view.id)?.task).toBeUndefined()
+      expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+      expect(h.taskChanges).toEqual([])
+      expect(h.followed).toEqual([])
+    })
+
+    it.each([
+      ['stops', { worktree: API, taskId: 9 }, false],
+      ['stops and is respawned', { worktree: API, taskId: 9 }, true],
+      ['stops, with a bad pr in the call', { worktree: API, taskId: 9, pr: 0 }, false]
+    ])(
+      'answers that the session is not running when it %s while listing, and changes nothing (SCTX-15)',
+      async (_label, args, respawn) => {
+        const { h, id, answer } = await listingThatStops(args, respawn)
+
+        expect(answer).toEqual({ text: NOT_RUNNING, isError: true })
+        expect(persisted(h.config, id)?.task).toBeUndefined()
+        expect(persisted(h.config, id)).not.toHaveProperty('followedPath')
+        expect(followedEvents(h.emit)).toEqual([])
+        expect(h.followed).toEqual([])
+        expect(h.taskChanges).toEqual([])
+      }
+    )
+
+    it('applies a report and an edit in arrival order, even when the report is slow (SCTX-17)', async () => {
+      const worktrees = fakeWorktrees([ROOT, FIX, API])
+      let release!: () => void
+      worktrees.slow.set(
+        FIX,
+        new Promise<void>((resolve) => {
+          release = resolve
+        })
+      )
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = h.manager.reportContext(view.id, { worktree: FIX })
+      h.manager.handleHookEvent(view.id, edit('Write', API_FILE))
+      await settle()
+      release()
+      await answer
+      await settle()
+
+      expect(h.followed).toEqual([
+        [view.id, FIX],
+        [view.id, API]
+      ])
+    })
+
+    // A worktree git keeps outside every workspace: the real KnownWorktrees lists it, with no replace.
+    describe('with a worktree outside every workspace', () => {
+      const OUT = 'E:\\outside\\z'
+      const OTHER_OUT = 'E:\\outside\\w'
+
+      /** The real cache; `reread` lists every worktree at once, as git does for a repo. */
+      function outsideWorktrees(reread?: () => Promise<string[]>): KnownWorktrees {
+        return new KnownWorktrees({
+          workspaces: () => ['D:\\work'],
+          logError: () => {},
+          reread: reread ?? (async () => [ROOT, FIX, OUT, OTHER_OUT])
+        })
+      }
+
+      it('moves back to the launch folder when the agent reports the worktree it was born in (SCTX-21)', async () => {
+        const h = following({ worktrees: outsideWorktrees() })
+        const view = await h.manager.spawn('Claude', OUT)
+
+        const toRoot = await h.manager.reportContext(view.id, { worktree: ROOT })
+        expect(toRoot).toEqual({ text: `Playground updated: worktree ${ROOT}.`, isError: false })
+        expect(persisted(h.config, view.id)?.followedPath).toBe(ROOT)
+
+        const back = await h.manager.reportContext(view.id, { worktree: OUT })
+        expect(back).toEqual({ text: `Playground updated: worktree ${OUT}.`, isError: false })
+        expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+        expect(h.followed).toEqual([
+          [view.id, ROOT],
+          [view.id, null]
+        ])
+      })
+
+      it('answers the launch worktree without writing or announcing when the cache is empty (SCTX-22, SCTX-29)', async () => {
+        const h = following({ worktrees: outsideWorktrees() })
+        const view = await h.manager.spawn('Claude', OUT)
+        const patch = vi.spyOn(h.config, 'patch')
+
+        const answer = await h.manager.reportContext(view.id, { worktree: OUT })
+
+        expect(answer).toEqual({ text: `Playground updated: worktree ${OUT}.`, isError: false })
+        expect(h.followed).toEqual([])
+        expect(followedEvents(h.emit)).toEqual([])
+        expect(patch).not.toHaveBeenCalled()
+      })
+
+      it('moves the session to another worktree outside every workspace (SCTX-20)', async () => {
+        const h = following({ worktrees: outsideWorktrees() })
+        const view = await h.manager.spawn('Claude', OUT)
+
+        const answer = await h.manager.reportContext(view.id, { worktree: OTHER_OUT })
+
+        expect(answer).toEqual({
+          text: `Playground updated: worktree ${OTHER_OUT}.`,
+          isError: false
+        })
+        expect(persisted(h.config, view.id)?.followedPath).toBe(OTHER_OUT)
+        expect(h.followed).toEqual([[view.id, OTHER_OUT]])
+      })
+
+      it('refuses a path no listing holds, with the full unknown-worktree text, and moves nothing (SCTX-13)', async () => {
+        const h = following({ worktrees: outsideWorktrees() })
+        const view = await h.manager.spawn('Claude', OUT)
+
+        const answer = await h.manager.reportContext(view.id, { worktree: 'E:\\elsewhere\\x' })
+
+        expect(answer).toEqual({
+          text: 'worktree: E:\\elsewhere\\x is not in a worktree Playground knows. Send the path as "git worktree list" prints it. Nothing was changed.',
+          isError: true
+        })
+        expect(h.followed).toEqual([])
+      })
+
+      it('answers that the session is not running when it stops during the listing, and changes nothing (SCTX-15)', async () => {
+        let started = 0
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const h = following({
+          worktrees: outsideWorktrees(async () => {
+            started += 1
+            await gate
+            return [ROOT, FIX, OUT]
+          })
+        })
+        const view = await h.manager.spawn('Claude', OUT)
+
+        const answer = h.manager.reportContext(view.id, { worktree: OUT, taskId: 9 })
+        await settle()
+        expect(started).toBe(1)
+        const stopping = h.manager.stop(view.id)
+        h.port.handles[0].emitExit(0)
+        await stopping
+        release()
+
+        expect(await answer).toEqual({ text: NOT_RUNNING, isError: true })
+        expect(persisted(h.config, view.id)?.task).toBeUndefined()
+        expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+        expect(h.followed).toEqual([])
+        expect(h.taskChanges).toEqual([])
+      })
+    })
+  })
 })
 
 describe('SessionManager fork eligibility (FORK-09, FORK-10, FORK-11)', () => {
@@ -2268,7 +2738,12 @@ describe('SessionManager applies what the agent reports (SCTX)', () => {
         },
         followedChanged: () => {}
       },
-      worktrees: { match: () => ROOT, resolve: opts.resolve ?? (async () => FIX) },
+      worktrees: {
+        match: () => ROOT,
+        resolve: opts.resolve ?? (async () => FIX),
+        resolveFresh: async () => ({ kind: 'found', path: FIX }),
+        resolveAnywhere: async () => ({ kind: 'unknown' })
+      },
       ...(opts.reported === null
         ? {}
         : {
