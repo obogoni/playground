@@ -567,16 +567,26 @@ app.whenReady().then(() => {
   })
   // The worktrees a session can follow (SFWT-01): fed by every tree build; a
   // miss inside a workspace lists its repos once, paths only, no change counts
-  // (SFWT-12, SFWT-14).
+  // (SFWT-12, SFWT-14). A repo git cannot list is logged and does not take the
+  // other repos of its workspace down.
   const knownWorktrees = new KnownWorktrees({
-    reread: async (workspacePath) => {
+    reread: async (workspacePath, repoFailed) => {
       const repos = await scanRepos(workspacePath)
       const lists = await Promise.all(
-        repos.map((repo) => listWorktrees(repo.path, () => Promise.resolve(null)))
+        repos.map(async (repo): Promise<string[]> => {
+          try {
+            const worktrees = await listWorktrees(repo.path, () => Promise.resolve(null))
+            return worktrees.map((wt) => wt.path)
+          } catch (err) {
+            repoFailed(err)
+            return []
+          }
+        })
       )
-      return lists.flat().map((wt) => wt.path)
+      return lists.flat()
     },
-    logError: (err) => console.error('[sessions] re-reading worktrees failed', err)
+    logError: (err) => console.error('[sessions] re-reading worktrees failed', err),
+    workspaces: () => registry.list().map((ws) => ws.path)
   })
   handle('tree:get', async () => {
     // Each worktree's count waits its turn in the scheduler (RCNT-17).
