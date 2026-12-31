@@ -409,6 +409,11 @@ export interface IpcEvents {
   'session:task': { id: string; task: SessionTask | null }
   /** The worktree a session follows changed; `null` = back to its launch folder (SFWT-07, SFWT-15). */
   'session:followed': { id: string; followedPath: string | null }
+  /**
+   * An agent reported the pull request it opened, for the worktree its session is in; `taskId` is
+   * the linked task when the session follows no worktree, else `null` (SCTX-23, SCTX-26).
+   */
+  'session:pr-reported': { id: string; worktreePath: string; taskId: number | null; pr: number }
   /** A running session learned its first Claude `session_id` and can now be forked; refetch (FORK-11). */
   'session:forkable': { id: string }
   /** One batch of disk changes in the watched worktree (FXPL-21/22). */

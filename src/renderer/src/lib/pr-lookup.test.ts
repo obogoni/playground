@@ -8,6 +8,7 @@ import {
   pickPr,
   providersToAsk,
   prsToRead,
+  reportedLookup,
   type PrLookupEntry,
   wantPr
 } from './pr-lookup'
@@ -281,5 +282,21 @@ describe('joinsRunning', () => {
     const plain = { search: true, userDriven: false }
     expect(joinsRunning({ userDriven: true }, plain)).toBe(true)
     expect(joinsRunning({ userDriven: false }, plain)).toBe(true)
+  })
+})
+
+describe('reportedLookup', () => {
+  it('is a search that is not driven by the user, and is reported (SCTX-23)', () => {
+    expect(reportedLookup()).toEqual({ search: true, userDriven: false, reported: true })
+  })
+
+  it('never joins a search already running, whichever way that one came (SCTX-23)', () => {
+    expect(joinsRunning({ userDriven: true }, reportedLookup())).toBe(false)
+    expect(joinsRunning({ userDriven: false }, reportedLookup())).toBe(false)
+  })
+
+  it('asks only the providers the rate-limit memory does not hold (SCTX-27)', () => {
+    const { ask } = providersToAsk(entry({ limited: ['github'] }), reportedLookup().userDriven)
+    expect(ask).toEqual(['azure-devops'])
   })
 })

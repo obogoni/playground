@@ -410,6 +410,8 @@ export class SessionManager {
    * The checks and the change of one report, run in the session's chain (SCTX-14, SCTX-15).
    * A report that names a worktree lists the worktrees again here, inside the chain, so
    * this is the only call that can move a session back to its launch folder (SCTX-20, SCTX-21).
+   * A report with a pull request may list the worktrees too, to find the launch folder's own one
+   * (SCTX-23), before the last check that the session still runs.
    */
   async #applyReport(session: RunningSession, args: unknown): Promise<ToolAnswer> {
     const { id } = session.meta
@@ -417,17 +419,26 @@ export class SessionManager {
     if (this.#running.get(id) !== session) return { text: NOT_RUNNING, isError: true }
     const read = readContext(args)
     const sent = read.report.worktree
-    if (sent !== undefined) {
-      const found = await this.#findReported(sent, session.meta.cwd)
-      // The session may have stopped or been replaced while it listed: then nothing changes (SCTX-15).
-      // From here to the end of this method there is no await.
-      if (this.#running.get(id) !== session) return { text: NOT_RUNNING, isError: true }
+    const { cwd, followedPath } = session.meta
+    const found = sent === undefined ? null : await this.#findReported(sent, cwd)
+    // A pull request notice names the worktree of the launch folder when nothing else says where
+    // the session is (SCTX-23). It is found before the last check, like the worktree above.
+    const needsHome =
+      read.report.pr !== undefined &&
+      sent === undefined &&
+      followedPath === undefined &&
+      read.problems.length === 0
+    const home = needsHome ? await this.#launchWorktree(cwd) : cwd
+    // The session may have stopped or been replaced while it listed: then nothing changes (SCTX-15).
+    // From here to the end of this method there is no await.
+    if (this.#running.get(id) !== session) return { text: NOT_RUNNING, isError: true }
+    if (found !== null) {
       if ('path' in found) read.report.worktree = found.path
       else read.problems.push({ field: 'worktree', reason: found.reason })
     }
     const refused = refusal(read)
     if (refused !== null) return { text: refused, isError: true }
-    const { taskId, worktree } = read.report
+    const { taskId, worktree, pr } = read.report
     // The same task the session already has changes nothing and tells nobody (SCTX-19).
     if (taskId !== undefined && taskId !== session.meta.task?.id) {
       this.#linkReported(id, { id: taskId, title: null })
@@ -439,7 +450,33 @@ export class SessionManager {
       const target = worktree === this.deps.worktrees?.match(session.meta.cwd) ? null : worktree
       if (target !== (session.meta.followedPath ?? null)) this.#setFollowed(id, target)
     }
+    // Read after the task and the worktree were applied, so the notice carries what came in the same
+    // call and leaves after `session:followed` (SCTX-23, SCTX-26). A session that follows no worktree
+    // names its task; the window finds that task's worktree itself.
+    if (pr !== undefined) {
+      const { followedPath: followed, task } = session.meta
+      this.deps.emit('session:pr-reported', {
+        id,
+        worktreePath: followed ?? worktree ?? home,
+        taskId: followed === undefined ? (task?.id ?? null) : null,
+        pr
+      })
+    }
     return { text: updated(read.report), isError: false }
+  }
+
+  /**
+   * The worktree of a session's launch folder, for a pull request notice that names no other one
+   * (SCTX-23). It is the folder's worktree in the memory, or in a listing made now when the memory
+   * does not hold it yet; the folder itself when it is in none.
+   */
+  async #launchWorktree(cwd: string): Promise<string> {
+    const worktrees = this.deps.worktrees
+    if (!worktrees) return cwd
+    const known = worktrees.match(cwd)
+    if (known !== null) return known
+    const fresh = await worktrees.resolveFresh(cwd, cwd)
+    return fresh.kind === 'found' ? fresh.path : cwd
   }
 
   /**

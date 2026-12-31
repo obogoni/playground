@@ -2444,6 +2444,160 @@ describe('SessionManager follows the worktree the agent edits (SFWT)', () => {
       })
     })
   })
+
+  describe('when the agent reports a pull request (SCTX)', () => {
+    const LAUNCH = `${ROOT}\\src`
+    const MISSING = 'D:\\nowhere\\x'
+    const NOT_RUNNING = 'Playground is not running this session. Nothing was changed.'
+
+    /** The contents of each `session:pr-reported`, in the order they went out. */
+    const prNotices = (emit: EmitFnRecorder): unknown[] =>
+      emit.events.filter((e) => e.channel === 'session:pr-reported').map((e) => e.payload)
+
+    it('answers at once and names the launch worktree when nothing else says where (SCTX-23)', async () => {
+      const worktrees = fakeWorktrees([ROOT, FIX])
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', LAUNCH)
+
+      const answer = await h.manager.reportContext(view.id, { pr: 42 })
+
+      expect(answer).toEqual({
+        text: 'Playground updated: looking up pull request 42.',
+        isError: false
+      })
+      expect(prNotices(h.emit)).toEqual([{ id: view.id, worktreePath: ROOT, taskId: null, pr: 42 }])
+      expect(worktrees.asked).toEqual([])
+    })
+
+    it('names the worktree the session follows (SCTX-23)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', LAUNCH)
+      await h.manager.reportContext(view.id, { worktree: FIX })
+
+      await h.manager.reportContext(view.id, { pr: 43 })
+
+      expect(prNotices(h.emit)).toEqual([{ id: view.id, worktreePath: FIX, taskId: null, pr: 43 }])
+    })
+
+    it('names the launch worktree from a listing made now, before the memory holds it (SCTX-23)', async () => {
+      const worktrees = fakeWorktrees([])
+      worktrees.unlisted = [ROOT]
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', LAUNCH)
+
+      await h.manager.reportContext(view.id, { pr: 42 })
+
+      expect(prNotices(h.emit)).toEqual([{ id: view.id, worktreePath: ROOT, taskId: null, pr: 42 }])
+      expect(worktrees.asked).toEqual([[LAUNCH, LAUNCH]])
+    })
+
+    it.each([
+      ['a folder in no known worktree', 'D:\\other\\x', (): FakeWorktrees => fakeWorktrees([ROOT, FIX])],
+      [
+        'a folder whose listing fails',
+        LAUNCH,
+        (): FakeWorktrees => {
+          const failing = fakeWorktrees([])
+          failing.failing = true
+          return failing
+        }
+      ],
+      ['a manager without worktrees', LAUNCH, (): FakeWorktrees | null => null]
+    ])('names the folder itself for %s (SCTX-23)', async (_label, launch, make) => {
+      const h = following({ worktrees: make() })
+      const view = await h.manager.spawn('Claude', launch)
+
+      await h.manager.reportContext(view.id, { pr: 42 })
+
+      expect(prNotices(h.emit)).toEqual([{ id: view.id, worktreePath: launch, taskId: null, pr: 42 }])
+    })
+
+    it('names the linked task when the session follows no worktree (SCTX-23)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT, undefined, LINK)
+
+      await h.manager.reportContext(view.id, { pr: 42 })
+      await h.manager.reportContext(view.id, { taskId: 12345, pr: 43 })
+
+      expect(prNotices(h.emit)).toEqual([
+        { id: view.id, worktreePath: ROOT, taskId: 4821, pr: 42 },
+        { id: view.id, worktreePath: ROOT, taskId: 12345, pr: 43 }
+      ])
+    })
+
+    it('names the reported worktree with no task, and the launch worktree with the linked task (SCTX-23, SCTX-26)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', LAUNCH, undefined, LINK)
+
+      await h.manager.reportContext(view.id, { worktree: FIX, pr: 42 })
+      await h.manager.reportContext(view.id, { worktree: ROOT, pr: 43 })
+
+      expect(prNotices(h.emit)).toEqual([
+        { id: view.id, worktreePath: FIX, taskId: null, pr: 42 },
+        { id: view.id, worktreePath: ROOT, taskId: 4821, pr: 43 }
+      ])
+    })
+
+    it('sends the worktree and the notice in that order, when one call carries both (SCTX-26)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', LAUNCH)
+
+      await h.manager.reportContext(view.id, { pr: 42, worktree: FIX })
+
+      expect(prNotices(h.emit)).toEqual([{ id: view.id, worktreePath: FIX, taskId: null, pr: 42 }])
+      const order = h.emit.events
+        .map((e) => e.channel)
+        .filter((c) => c === 'session:followed' || c === 'session:pr-reported')
+      expect(order).toEqual(['session:followed', 'session:pr-reported'])
+    })
+
+    it.each([
+      ['a task that is not a number above zero', { pr: 42, taskId: 0 }],
+      ['a worktree missing from disk', { pr: 42, worktree: MISSING }]
+    ])('takes no notice for a refused call with %s (SCTX-14)', async (_label, args) => {
+      const h = following({ fsExists: (path) => path !== MISSING })
+      const view = await h.manager.spawn('Claude', LAUNCH)
+
+      const answer = await h.manager.reportContext(view.id, args)
+
+      expect(answer.isError).toBe(true)
+      expect(prNotices(h.emit)).toEqual([])
+    })
+
+    it('takes no notice for a task alone (SCTX-23)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', LAUNCH)
+
+      await h.manager.reportContext(view.id, { taskId: 12345 })
+
+      expect(prNotices(h.emit)).toEqual([])
+    })
+
+    it('takes no notice when the session stops while the launch folder is listed (SCTX-15)', async () => {
+      const worktrees = fakeWorktrees([])
+      worktrees.unlisted = [ROOT]
+      let release!: () => void
+      worktrees.slow.set(
+        ROOT,
+        new Promise<void>((resolve) => {
+          release = resolve
+        })
+      )
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', LAUNCH)
+      const answer = h.manager.reportContext(view.id, { pr: 42, taskId: 9 })
+      await settle()
+      expect(worktrees.asked).toEqual([[LAUNCH, LAUNCH]])
+      const stopping = h.manager.stop(view.id)
+      h.port.handles[0].emitExit(0)
+      await stopping
+      release()
+
+      expect(await answer).toEqual({ text: NOT_RUNNING, isError: true })
+      expect(prNotices(h.emit)).toEqual([])
+      expect(persisted(h.config, view.id)?.task).toBeUndefined()
+    })
+  })
 })
 
 describe('SessionManager fork eligibility (FORK-09, FORK-10, FORK-11)', () => {

@@ -146,6 +146,14 @@ export function wantPr(entry: PrLookupEntry, id: number): PrLookupEntry {
   return { ...entry, wanted: id }
 }
 
+/**
+ * How a lookup asked by an agent's report runs (SCTX-23): a fresh search that joins none, and that
+ * keeps the rate-limit memory as a focus does (SCTX-27), so it asks only the providers not limited.
+ */
+export function reportedLookup(): { search: boolean; userDriven: boolean; reported: boolean } {
+  return { search: true, userDriven: false, reported: true }
+}
+
 /** A pull request picked by hand (SCTX-25): it wins, and any waiting number is forgotten. */
 export function pickPr(entry: PrLookupEntry, pr: PrRef): PrLookupEntry {
   const chosen = refOf(pr)
