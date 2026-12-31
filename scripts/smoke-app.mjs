@@ -155,12 +155,16 @@ function endAllOf(home) {
   }
 }
 
+let nextPort = Number(process.env.SMOKE_PORT) || 11000 + (process.pid % 400) * 20
+
 /**
  * Launches the built app on `place`; `close` quits it and removes the folder. `kill`
  * ends the app alone, as a crash does, and leaves the folder for another launch.
  */
 export async function launch(place, extraEnv = {}) {
-  const port = Number(process.env.SMOKE_PORT) || 9500 + (process.pid % 400) * 2
+  // New ones for each launch: what a killed app leaves behind may still hold its own.
+  const port = nextPort
+  nextPort += 2
   // Off Windows the profile, herdr-core and the shell's start-up files are this home's.
   const own = WINDOWS
     ? {}
