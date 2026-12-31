@@ -20,7 +20,9 @@ import { diagnostics } from './diagnostics'
 import { editedPathOf } from './edited-path'
 import { isInterruptKey, isKeystroke } from './keystroke'
 import type { KnownWorktrees } from './known-worktrees'
+import type { ToolAnswer } from './mcp-protocol'
 import type { PtyExit, PtyHandle, PtyPort, RecoveredTerminal } from './pty-port'
+import { NOT_RUNNING, readContext, refusal, updated } from './session-context'
 import { SessionRingBuffer } from './session-ring-buffer'
 import { PROMPT_MAX_CHARS } from '../shared/prompt-template'
 import type { TerminalRecord } from './terminal-record'
@@ -85,6 +87,11 @@ export interface SessionManagerDeps {
   shell?: () => HostShell
   /** What the end of a Claude transcript says about its turn (HCS-10); absent = never read. */
   readTurn?: (transcriptPath: string) => Promise<TurnState | null>
+  /**
+   * Told the task a relay from the agent linked, for whoever keeps it in the background.
+   * Not awaited; a throw is logged. Absent = nobody is told (SCTX-18).
+   */
+  onTaskReported?: (task: SessionTask) => void
 }
 
 /** Observer of PTY runs: `started` once per spawn/duplicate/respawn, `ended` once per run. */
@@ -176,7 +183,10 @@ interface RunningSession {
   claudeSessionId: string | null
   /** Last name the listing reported for `claudeSessionId`; `null` when none. */
   name: string | null
-  /** The follow decisions of this run, chained so edits apply in arrival order (SFWT-13). */
+  /**
+   * The follow decisions and the agent's reports of this run, chained so each
+   * applies in arrival order (SFWT-13, SCTX-17). A failed one does not stop the rest.
+   */
   follow: Promise<void>
   /** Claude's transcript, from the latest hook payload; `null` until one arrives. */
   transcriptPath: string | null
@@ -366,6 +376,50 @@ export class SessionManager {
     this.deps.lifecycle?.taskChanged(id, task)
     this.deps.emit('session:task', { id, task })
     return this.#toView(next)
+  }
+
+  /**
+   * Apply what the session's agent reports through `set_context`. The call joins
+   * the session's chain on arrival (SCTX-17), so it is checked and applied after
+   * every edit and report that came before it. A refused call changes nothing; a
+   * call that throws rejects here, and the chain carries on.
+   */
+  reportContext(id: string, args: unknown): Promise<ToolAnswer> {
+    const session = this.#running.get(id)
+    if (!session) return Promise.resolve({ text: NOT_RUNNING, isError: true })
+    const answer = session.follow.then(() => this.#applyReport(session, args))
+    session.follow = answer.then(
+      () => {},
+      () => {}
+    )
+    return answer
+  }
+
+  /** The checks and the change of one report, run in the session's chain (SCTX-14, SCTX-15). */
+  #applyReport(session: RunningSession, args: unknown): ToolAnswer {
+    const { id } = session.meta
+    // Checked first: a run that ended, or was replaced, takes no report (SCTX-15).
+    if (this.#running.get(id) !== session) return { text: NOT_RUNNING, isError: true }
+    const read = readContext(args)
+    const refused = refusal(read)
+    if (refused !== null) return { text: refused, isError: true }
+    const { taskId } = read.report
+    // The same task the session already has changes nothing and tells nobody (SCTX-19).
+    if (taskId !== undefined && taskId !== session.meta.task?.id) {
+      this.#linkReported(id, { id: taskId, title: null })
+    }
+    return { text: updated(read.report), isError: false }
+  }
+
+  /** Link a reported task the way the picker does, then tell the background listener. */
+  #linkReported(id: string, task: SessionTask): void {
+    // Outside any try: a failure of the link rejects the report (SCTX-18).
+    this.setTask(id, task)
+    try {
+      this.deps.onTaskReported?.(task)
+    } catch (err) {
+      console.error('[sessions] reported task listener failed', err)
+    }
   }
 
   /** Clone a session's agent + cwd (+ ad-hoc command, + task link) into a new running one. */

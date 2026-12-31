@@ -2214,3 +2214,346 @@ describe('SessionManager fork (FORK)', () => {
     expect(h.config.get().sessions.map((s) => s.id)).toEqual([src])
   })
 })
+
+describe('SessionManager applies what the agent reports (SCTX)', () => {
+  const ROOT = 'D:\\work\\acme'
+  const FIX = 'D:\\work\\acme\\.wt-app-4821-fix-login'
+  const FIX_FILE = 'D:\\work\\acme\\.wt-app-4821-fix-login\\src\\login.ts'
+  const OTHER: SessionTask = { id: 1, title: 'Other task' }
+  const STOPPED = {
+    text: 'Playground is not running this session. Nothing was changed.',
+    isError: true
+  }
+
+  interface ReportOpts {
+    /** What the listener for a reported task does; `null` builds a manager without one. */
+    reported?: ((task: SessionTask) => unknown) | null
+    /** Called after each `taskChanged` is recorded; may throw. */
+    taskChanged?: () => void
+    /** The worktree lookup an edit waits on. */
+    resolve?: (path: string) => Promise<string | null>
+  }
+
+  interface Reporting {
+    manager: SessionManager
+    config: ConfigStore
+    port: ReturnType<typeof fakePort>
+    emit: EmitFnRecorder
+    id: string
+    tasks: SessionTask[]
+    changed: Array<[string, SessionTask | null]>
+  }
+
+  /** A running Claude session in a fresh config, with every observer recorded. */
+  async function reporting(opts: ReportOpts = {}): Promise<Reporting> {
+    const dir = mkdtempSync(join(tmpdir(), 'sm-report-'))
+    dirs.push(dir)
+    const config = new ConfigStore(dir)
+    const port = fakePort()
+    const emit = recordingEmit()
+    const tasks: SessionTask[] = []
+    const changed: Array<[string, SessionTask | null]> = []
+    const manager = new SessionManager({
+      port,
+      config,
+      emit: emit as unknown as EmitFn,
+      fsExists: () => true,
+      hooks: fakeHooks(),
+      lifecycle: {
+        started: () => {},
+        ended: () => {},
+        taskChanged: (id, task) => {
+          changed.push([id, task])
+          opts.taskChanged?.()
+        },
+        followedChanged: () => {}
+      },
+      worktrees: { match: () => ROOT, resolve: opts.resolve ?? (async () => FIX) },
+      ...(opts.reported === null
+        ? {}
+        : {
+            onTaskReported: (task: SessionTask) => {
+              tasks.push(task)
+              return opts.reported?.(task)
+            }
+          })
+    })
+    const view = await manager.spawn('Claude', ROOT)
+    return { manager, config, port, emit, id: view.id, tasks, changed }
+  }
+
+  /** A resolve for edits that answers only once the returned `release` is called. */
+  function held(): { resolve: (path: string) => Promise<string | null>; release: () => void } {
+    let release = (): void => {}
+    const gate = new Promise<void>((open) => {
+      release = () => open()
+    })
+    return {
+      resolve: async () => {
+        await gate
+        return FIX
+      },
+      release
+    }
+  }
+
+  const edit = (): Record<string, unknown> =>
+    hookEvent('PostToolUse', { tool_name: 'Edit', tool_input: { file_path: FIX_FILE } })
+
+  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+  const persistedTask = (h: Reporting): SessionTask | undefined =>
+    h.config.get().sessions.find((s) => s.id === h.id)?.task
+
+  const taskEvents = (emit: EmitFnRecorder): unknown[] =>
+    emit.events.filter((e) => e.channel === 'session:task').map((e) => e.payload)
+
+  const followedEvents = (emit: EmitFnRecorder): unknown[] =>
+    emit.events.filter((e) => e.channel === 'session:followed').map((e) => e.payload)
+
+  /** The order the session's task links and followed moves were announced in. */
+  const order = (emit: EmitFnRecorder): Array<string | number> =>
+    emit.events.flatMap<string | number>((e) => {
+      if (e.channel === 'session:followed') return ['followed']
+      if (e.channel === 'session:task') return [(e.payload as { task: SessionTask }).task.id]
+      return []
+    })
+
+  /** Stops the session's PTY and waits for its exit, as the app does. */
+  async function stop(h: Reporting): Promise<void> {
+    const stopping = h.manager.stop(h.id)
+    h.port.handles[0].emitExit(0)
+    await stopping
+  }
+
+  /** Forget what the setup of a case announced, so the case counts only its own events. */
+  function clearRecords(h: Reporting): void {
+    h.emit.events.length = 0
+    h.changed.length = 0
+    h.tasks.length = 0
+  }
+
+  it('links the task an agent reports, the way the picker does, and tells the listener (SCTX-18)', async () => {
+    const h = await reporting()
+
+    const answer = await h.manager.reportContext(h.id, { taskId: 12345 })
+
+    expect(answer).toEqual({ text: 'Playground updated: task #12345.', isError: false })
+    expect(persistedTask(h)).toEqual({ id: 12345, title: null })
+    expect(taskEvents(h.emit)).toEqual([{ id: h.id, task: { id: 12345, title: null } }])
+    expect(h.changed).toEqual([[h.id, { id: 12345, title: null }]])
+    expect(h.tasks).toEqual([{ id: 12345, title: null }])
+  })
+
+  it('answers without waiting for the listener of a reported task (SCTX-18)', async () => {
+    const h = await reporting({ reported: () => new Promise<void>(() => {}) })
+
+    await expect(h.manager.reportContext(h.id, { taskId: 12345 })).resolves.toEqual({
+      text: 'Playground updated: task #12345.',
+      isError: false
+    })
+    expect(persistedTask(h)).toEqual({ id: 12345, title: null })
+  })
+
+  it('keeps the link and the success answer when the listener of a reported task throws (SCTX-18)', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const h = await reporting({
+        reported: () => {
+          throw new Error('Azure DevOps is down')
+        }
+      })
+
+      expect(await h.manager.reportContext(h.id, { taskId: 12345 })).toEqual({
+        text: 'Playground updated: task #12345.',
+        isError: false
+      })
+      expect(persistedTask(h)).toEqual({ id: 12345, title: null })
+      expect(error).toHaveBeenCalled()
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('links a reported task when no listener is wired (SCTX-18)', async () => {
+    const h = await reporting({ reported: null })
+
+    expect(await h.manager.reportContext(h.id, { taskId: 12345 })).toEqual({
+      text: 'Playground updated: task #12345.',
+      isError: false
+    })
+    expect(persistedTask(h)).toEqual({ id: 12345, title: null })
+  })
+
+  it('answers the same as before, and changes nothing, for the task the session already has (SCTX-19)', async () => {
+    const h = await reporting()
+    h.manager.setTask(h.id, { id: 12345, title: 'Fix login' })
+    clearRecords(h)
+
+    expect(await h.manager.reportContext(h.id, { taskId: 12345 })).toEqual({
+      text: 'Playground updated: task #12345.',
+      isError: false
+    })
+    expect(persistedTask(h)).toEqual({ id: 12345, title: 'Fix login' })
+    expect(taskEvents(h.emit)).toEqual([])
+    expect(h.changed).toEqual([])
+    expect(h.tasks).toEqual([])
+  })
+
+  it.each([
+    [
+      'a number that is not a positive whole one',
+      { taskId: 12345, pr: 0 },
+      'pr: must be a positive whole number. Nothing was changed.'
+    ],
+    [
+      'a worktree that is not an absolute path',
+      { taskId: 12345, worktree: 'repo' },
+      'worktree: must be an absolute path. Nothing was changed.'
+    ],
+    [
+      'a field set_context does not have',
+      { taskId: 12345, branch: 'x' },
+      'branch: is not a field of set_context. Nothing was changed.'
+    ]
+  ])(
+    'refuses a report with %s as an error and changes nothing (SCTX-14)',
+    async (_label, args, text) => {
+      const h = await reporting()
+      h.manager.setTask(h.id, OTHER)
+      clearRecords(h)
+
+      expect(await h.manager.reportContext(h.id, args)).toEqual({ text, isError: true })
+      expect(persistedTask(h)).toEqual(OTHER)
+      expect(taskEvents(h.emit)).toEqual([])
+      expect(h.changed).toEqual([])
+      expect(h.tasks).toEqual([])
+    }
+  )
+
+  it('answers that Playground is not running for an unknown session (SCTX-15)', async () => {
+    const h = await reporting()
+
+    expect(await h.manager.reportContext('nenhuma', { taskId: 1 })).toEqual(STOPPED)
+    expect(persistedTask(h)).toBeUndefined()
+  })
+
+  it('refuses a report to a stopped session before any other refusal (SCTX-15)', async () => {
+    const h = await reporting()
+    await stop(h)
+
+    expect(await h.manager.reportContext(h.id, { pr: 0 })).toEqual(STOPPED)
+    expect(persistedTask(h)).toBeUndefined()
+  })
+
+  it('drops a queued report when the session stops before it applies (SCTX-15)', async () => {
+    const gate = held()
+    const h = await reporting({ resolve: gate.resolve })
+    h.manager.handleHookEvent(h.id, edit())
+    const answer = h.manager.reportContext(h.id, { taskId: 12345 })
+
+    await stop(h)
+    gate.release()
+
+    expect(await answer).toEqual(STOPPED)
+    expect(persistedTask(h)).toBeUndefined()
+    expect(taskEvents(h.emit)).toEqual([])
+    expect(h.tasks).toEqual([])
+  })
+
+  it('does not apply a queued report to the run that replaced the stopped one (SCTX-15)', async () => {
+    const gate = held()
+    const h = await reporting({ resolve: gate.resolve })
+    h.manager.handleHookEvent(h.id, edit())
+    const answer = h.manager.reportContext(h.id, { taskId: 12345 })
+
+    await stop(h)
+    await h.manager.respawn(h.id)
+    gate.release()
+
+    expect(await answer).toEqual(STOPPED)
+    expect(h.port.handles).toHaveLength(2)
+    expect(persistedTask(h)).toBeUndefined()
+    expect(taskEvents(h.emit)).toEqual([])
+    expect(h.tasks).toEqual([])
+  })
+
+  it('applies an edit and the reports that come with it in arrival order (SCTX-17)', async () => {
+    const gate = held()
+    const h = await reporting({ resolve: gate.resolve })
+    h.manager.handleHookEvent(h.id, edit())
+    const first = h.manager.reportContext(h.id, { taskId: 1 })
+    const second = h.manager.reportContext(h.id, { taskId: 2 })
+
+    await settle()
+    expect(order(h.emit)).toEqual([])
+
+    gate.release()
+    await Promise.all([first, second])
+
+    expect(order(h.emit)).toEqual(['followed', 1, 2])
+    expect(persistedTask(h)).toEqual({ id: 2, title: null })
+  })
+
+  it('links a report before an edit that comes after it (SCTX-17)', async () => {
+    const h = await reporting()
+    const answer = h.manager.reportContext(h.id, { taskId: 1 })
+    h.manager.handleHookEvent(h.id, edit())
+
+    await answer
+    await settle()
+
+    expect(order(h.emit)).toEqual([1, 'followed'])
+  })
+
+  it('lets the report after one whose link fails apply (SCTX-17)', async () => {
+    let calls = 0
+    const h = await reporting({
+      taskChanged: () => {
+        calls += 1
+        if (calls === 1) throw new Error('tracker down')
+      }
+    })
+    const first = h.manager.reportContext(h.id, { taskId: 1 })
+    const second = h.manager.reportContext(h.id, { taskId: 2 })
+
+    await expect(first).rejects.toThrow('tracker down')
+    expect(await second).toEqual({ text: 'Playground updated: task #2.', isError: false })
+    expect(persistedTask(h)).toEqual({ id: 2, title: null })
+  })
+
+  it('applies a valid report that comes after a refused one (SCTX-17)', async () => {
+    const h = await reporting()
+    const refused = h.manager.reportContext(h.id, { pr: 0 })
+    const valid = h.manager.reportContext(h.id, { taskId: 3 })
+
+    expect(await refused).toEqual({
+      text: 'pr: must be a positive whole number. Nothing was changed.',
+      isError: true
+    })
+    expect(await valid).toEqual({ text: 'Playground updated: task #3.', isError: false })
+    expect(persistedTask(h)).toEqual({ id: 3, title: null })
+  })
+
+  it('lets a report through after an edit whose worktree lookup fails (SCTX-17)', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const h = await reporting({
+        resolve: async () => {
+          throw new Error('disk gone')
+        }
+      })
+      h.manager.handleHookEvent(h.id, edit())
+
+      expect(await h.manager.reportContext(h.id, { taskId: 4 })).toEqual({
+        text: 'Playground updated: task #4.',
+        isError: false
+      })
+      expect(persistedTask(h)).toEqual({ id: 4, title: null })
+      expect(followedEvents(h.emit)).toEqual([])
+      expect(error).toHaveBeenCalled()
+    } finally {
+      error.mockRestore()
+    }
+  })
+})
