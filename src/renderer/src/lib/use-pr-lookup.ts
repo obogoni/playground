@@ -6,6 +6,7 @@ import {
   joinsRunning,
   landRead,
   landSearches,
+  pickPr,
   providersToAsk,
   prsToRead,
   refOf,
@@ -171,7 +172,7 @@ export function usePrLookup({ target }: { target: string | null }): UsePrLookup 
   const choose = useCallback(
     (wt: string, pr: PrRef): void => {
       const chosen = refOf(pr)
-      patch(wt, (entry) => ({ ...entry, chosen, shown: chosen }))
+      patch(wt, (entry) => pickPr(entry, chosen))
       void load(wt, { search: false, userDriven: true, only: [chosen] })
     },
     [patch, load]
