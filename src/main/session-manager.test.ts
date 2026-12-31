@@ -3226,7 +3226,7 @@ describe('SessionManager applies what the agent reports (SCTX)', () => {
   it('answers that Playground is not running for an unknown session (SCTX-15)', async () => {
     const h = await reporting()
 
-    expect(await h.manager.reportContext('nenhuma', { taskId: 1 })).toEqual(STOPPED)
+    expect(await h.manager.reportContext('no-such-session', { taskId: 1 })).toEqual(STOPPED)
     expect(persistedTask(h)).toBeUndefined()
   })
 

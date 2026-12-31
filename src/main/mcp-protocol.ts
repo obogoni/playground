@@ -135,7 +135,7 @@ async function dispatch(
   }
 }
 
-/** Answer one MCP request from the server, following the rules of the ticket. */
+/** Answer one MCP request from the server, following the rules of the spec (SCTX-01 to SCTX-05). */
 export async function handleMcp(
   server: McpServer,
   { version, body }: McpRequest

@@ -56,9 +56,9 @@ spawned before the app's listener was up.
 A Claude Code session has the same thing as a tool, with no script to write: `set_context` tells the
 app what the session is working on, and the panel follows without a click. It takes `taskId` (the
 work item id), `worktree` (the absolute path of the worktree the session moved to) and `pr` (the
-number of the pull request it opened), one or more per call. Only Claude Code started by the app,
-and without a `--settings` of its own, gets it; the call asks for no permission, and your own MCP
-servers keep working. Sessions that were already running get the tool at their next **Respawn**. If
+number of the pull request it opened), one or more per call. Only a Claude agent started by the app,
+and without a `--settings` of its own, gets it, so an ad-hoc `claude` does not. The call asks for no
+permission, and your own MCP servers keep working. Sessions that were already running get the tool at their next **Respawn**. If
 the tool disappears from a session, which happens after three calls in a row go unanswered because
 the app is closed, run `/mcp` in that session and choose **Reconnect**, or **Respawn** it. A session
 whose port was taken by another program while the app was closed needs a **Respawn**.
@@ -92,9 +92,9 @@ through a `.cmd`/`.bat` shim may receive it cut at the first line break or with 
   `{{branch}}`); otherwise a small **Run preset** dialog asks only the empty placeholders, and
   Enter spawns. **More options** opens the full dialog on the preset. When the prompt has a
   `{{taskId}}` whose value is a plain positive number, the session is linked to that task.
-  Any link by id — a preset, New Session, the rail's task picker or the agent's own `/task` call —
-  also pins the task in the background (under the ADO default org and project), so the rail shows
-  its title, type and state; a Task shows its parent's type, e.g. Fault.
+  Any link by id — a preset, New Session, the rail's task picker or the agent's own `/task` or
+  `set_context` call — also pins the task in the background (under the ADO default org and
+  project), so the rail shows its title, type and state; a Task shows its parent's type, e.g. Fault.
 
 ```jsonc
 // ~/.playground/presets.json — an array; its order is the menu order. Edit it by hand freely:

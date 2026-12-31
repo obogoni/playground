@@ -50,7 +50,7 @@ One tool on the loopback server that already exists. The rules are pure function
 3. `activity-hook-server.ts` (exists) - a third path, `/mcp`, behind the same token check
 4. `claude-hook-settings.ts` (exists) - gains the allow rule, and a builder for the MCP config file
 5. `SessionManager` (exists) - `reportContext(id, args)` checks and applies a report, in the same per-session queue the edits use
-6. `KnownWorktrees` (exists) - `resolveFresh(path, launchFolder)` lists the worktrees again before it answers. One broken repository no longer fails the listing of its whole workspace
+6. `KnownWorktrees` (exists) - `resolveFresh(path, launchFolder)` lists the worktrees again before it answers; `resolveAnywhere(path)` does it for every registered workspace, when the first one knows nothing of the path. One broken repository no longer fails the listing of its whole workspace
 7. `use-pr-lookup.ts` and `pr-lookup.ts` (exist) - a lookup asked by a report, and the number it waits for
 
 ```mermaid
@@ -155,6 +155,7 @@ sequenceDiagram
 20. WHEN a valid `worktree` arrives THEN the system SHALL list the worktrees again before it answers, and move the session to the deepest one that contains the path, before any edit. Hours SHALL open a period there
     - `<repo>/.claude/worktrees/x`, created a moment ago → that worktree, and not `<repo>`
     - created outside the workspace folder, by a repository of the launch folder's workspace → found
+    - the session was born in a worktree outside every workspace folder, so nothing says which workspace lists it → every registered workspace is listed before the path is refused
     - created while another listing was already running → found: that listing is not trusted, and a new one starts after it
 21. WHEN the reported worktree is the launch folder's THEN the session SHALL go back to it, and Hours SHALL open a period there. An edit alone SHALL still never move a session back, and an edit in a third worktree SHALL still move it, as today
 22. WHEN the reported worktree is the one the session is already in THEN nothing SHALL be written, and no period SHALL open

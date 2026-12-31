@@ -101,7 +101,7 @@ export interface SessionManagerDeps {
   /** What the end of a Claude transcript says about its turn (HCS-10); absent = never read. */
   readTurn?: (transcriptPath: string) => Promise<TurnState | null>
   /**
-   * Told the task a relay from the agent linked, for whoever keeps it in the background.
+   * Called with the task an agent reported, once the session is linked to it: the app pins it.
    * Not awaited; a throw is logged. Absent = nobody is told (SCTX-18).
    */
   onTaskReported?: (task: SessionTask) => void
@@ -411,7 +411,7 @@ export class SessionManager {
   /**
    * The checks and the change of one report, run in the session's chain (SCTX-14, SCTX-15).
    * A report that names a worktree lists the worktrees again here, inside the chain, so
-   * this is the only call that can move a session back to its launch folder (SCTX-20, SCTX-21).
+   * a report, unlike an edit, can move a session back to its launch folder (SCTX-20, SCTX-21).
    * A report with a pull request may list the worktrees too, to find the launch folder's own one
    * (SCTX-23), before the last check that the session still runs.
    */

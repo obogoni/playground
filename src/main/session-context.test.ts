@@ -31,7 +31,7 @@ function resultOf(answer: McpAnswer): unknown {
 }
 
 describe('CONTEXT_INSTRUCTIONS', () => {
-  it('is 842 characters long, with the SHA-256 of the ticket, so no comma can change (SCTX-07)', () => {
+  it('is 842 characters long, with the SHA-256 of the spec, so no comma can change (SCTX-07)', () => {
     expect(CONTEXT_INSTRUCTIONS.length).toBe(842)
     expect(createHash('sha256').update(CONTEXT_INSTRUCTIONS).digest('hex')).toBe(
       '1c8c2a84d633c86da027becd32b8f3a73b1043372c7cb1bf7b7cfc4b97c27214'
@@ -166,7 +166,7 @@ describe('readContext', () => {
 })
 
 describe('refusal', () => {
-  it('refuses a call with no field, and a call that is not an object, with the text of the ticket (SCTX-12)', () => {
+  it('refuses a call with no field, and a call that is not an object, with the text of the spec (SCTX-12)', () => {
     const text = 'Send at least one of taskId, worktree, pr. Nothing was changed.'
 
     expect(refuse({})).toBe(text)
@@ -218,7 +218,7 @@ describe('refusal', () => {
     expect(refuse(args)).toBeNull()
   })
 
-  it('cites every wrong field in the order of the ticket, with one closing sentence (SCTX-13)', () => {
+  it('cites every wrong field in the order of the spec, with one closing sentence (SCTX-13)', () => {
     expect(refuse({ title: 'x', pr: 0, worktree: 'a/b', taskId: '12345' })).toBe(
       'taskId: must be a positive whole number. worktree: must be an absolute path. pr: must be a positive whole number. title: is not a field of set_context. Nothing was changed.'
     )

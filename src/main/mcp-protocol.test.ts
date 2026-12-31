@@ -6,7 +6,7 @@ import { handleMcp, type McpAnswer, type McpServer, type ToolAnswer } from './mc
 
 type Call = (args: Record<string, unknown>) => Promise<ToolAnswer>
 
-/** The server of the ticket: one tool `echo` that records the arguments of each call. */
+/** The server of these tests: one tool `echo` that records the arguments of each call. */
 function makeServer(call?: Call): { server: McpServer; calls: Record<string, unknown>[] } {
   const calls: Record<string, unknown>[] = []
   const server: McpServer = {
