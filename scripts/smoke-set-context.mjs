@@ -21,7 +21,7 @@ import {
   symlinkSync,
   writeFileSync
 } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { delimiter, join, normalize } from 'node:path'
 import {
   checklist,
   clickText,
@@ -55,16 +55,18 @@ function makePlace() {
     const ran = spawnSync('git', args, { cwd: place.repo, windowsHide: true, encoding: 'utf8' })
     if (ran.status !== 0) throw new Error(`git ${args.join(' ')}: ${ran.stderr}`)
   }
-  /** A worktree on a new branch, spelled as git and the app spell it. */
+  /** A worktree on a new branch, as git lists it and spelled as the app keeps it. */
   const worktree = (branch, ...at) => {
     git('worktree', 'add', '-q', '-b', branch, join(place.home, ...at))
-    return spawnSync('git', ['worktree', 'list', '--porcelain'], {
+    const listed = spawnSync('git', ['worktree', 'list', '--porcelain'], {
       cwd: place.repo,
       encoding: 'utf8'
     })
       .stdout.split(/\r?\n\r?\n/)
       .find((entry) => entry.includes(`branch refs/heads/${branch}`))
       .match(/^worktree (.*)$/m)[1]
+    // On Windows git lists it with `/`.
+    return normalize(listed)
   }
   return { ...place, agents, env, worktree }
 }
@@ -142,7 +144,10 @@ const rowOf = ({ title, pid }) =>
     .find((r) => ${J([title, `fake-${pid}`])}.some((name) => r.title.includes(name)))`
 
 /** Has the agent call `set_context`, and answers with what it got back. */
-async function call(place, { pid }, args) {
+async function call(place, { pid }, sent) {
+  // An agent sends a worktree as git lists it: with `/`, on Windows too.
+  const args =
+    WINDOWS && sent.worktree ? { ...sent, worktree: sent.worktree.replaceAll('\\', '/') } : sent
   const file = join(place.agents, `${pid}.context`)
   const before = linesOf(file).length
   writeFileSync(join(place.agents, `${pid}.do`), `context ${J(args)}`)
