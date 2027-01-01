@@ -53,10 +53,18 @@ export interface HttpHook {
   allowedEnvVars: string[]
 }
 
+/**
+ * The MCP server name and the tool permission. Both are the names
+ * `contextServer` (`session-context.ts`) serves, so they must match it.
+ */
+const MCP_SERVER = 'playground'
+const SET_CONTEXT_PERMISSION = `mcp__${MCP_SERVER}__set_context`
+
 export interface ClaudeHookSettings {
   hooks: Record<string, { hooks: HttpHook[] }[]>
   allowedHttpHookUrls: string[]
   httpHookAllowedEnvVars: string[]
+  permissions: { allow: string[] }
 }
 
 export function buildClaudeHookSettings(url: string): ClaudeHookSettings {
@@ -73,6 +81,34 @@ export function buildClaudeHookSettings(url: string): ClaudeHookSettings {
   return {
     hooks,
     allowedHttpHookUrls: [url],
-    httpHookAllowedEnvVars: [ACTIVITY_TOKEN_ENV]
+    httpHookAllowedEnvVars: [ACTIVITY_TOKEN_ENV],
+    // Only the context tool is pre-approved; the session asks for nothing else.
+    permissions: { allow: [SET_CONTEXT_PERMISSION] }
+  }
+}
+
+/** The `--mcp-config` payload (content of `claude-mcp.json`), per session launch (SCTX-06). */
+export interface ClaudeMcpConfig {
+  mcpServers: Record<
+    string,
+    { type: 'http'; url: string; headers: Record<string, string>; alwaysLoad: boolean }
+  >
+}
+
+/**
+ * The `--mcp-config` file the app writes beside the hook settings. Claude Code
+ * expands `${PLAYGROUND_ACTIVITY_TOKEN}` itself, so no token is written to disk.
+ * `alwaysLoad` makes the tool available from the first turn (SCTX-06).
+ */
+export function buildClaudeMcpConfig(url: string): ClaudeMcpConfig {
+  return {
+    mcpServers: {
+      [MCP_SERVER]: {
+        type: 'http',
+        url,
+        headers: { Authorization: `Bearer \${${ACTIVITY_TOKEN_ENV}}` },
+        alwaysLoad: true
+      }
+    }
   }
 }

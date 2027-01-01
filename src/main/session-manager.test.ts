@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, normalize } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SEEDED_AGENTS } from '../shared/agents'
 import type { PersistedSession } from '../shared/config'
@@ -9,8 +9,9 @@ import { deepestContaining } from '../shared/worktree-match'
 import type { ActivityChange } from './activity-notification'
 import { ConfigStore } from './config-store'
 import { installDiagnostics, NOOP_DIAGNOSTICS } from './diagnostics'
+import { KnownWorktrees, type FreshWorktree } from './known-worktrees'
 import type { PtyHandle, PtyPort } from './pty-port'
-import type { SpawnPlan } from './spawn-plan'
+import type { HostShell, SpawnPlan } from './spawn-plan'
 import type { TerminalRecord } from './terminal-record'
 import { ACTIVITY_TOKEN_ENV, TASK_URL_ENV } from './claude-hook-settings'
 import {
@@ -18,6 +19,7 @@ import {
   SESSION_EXIT_WAIT_MS,
   type ActivityHooks,
   type EmitFn,
+  type SessionManagerDeps,
   type SessionNames
 } from './session-manager'
 
@@ -88,6 +90,7 @@ const TASK_URL = 'http://127.0.0.1:4000/task'
 function fakeHooks(settingsPath: string | null = 'C:\\app\\hooks.json'): FakeHooks {
   const hooks: FakeHooks = {
     settingsPath,
+    mcpConfigPath: settingsPath === null ? null : 'C:\\app\\mcp.json',
     // The server publishes both at the same instant, so one never exists without the other.
     taskUrl: settingsPath === null ? null : TASK_URL,
     port: settingsPath === null ? null : 4000,
@@ -162,6 +165,8 @@ function makeManager(
     onActivityChange?: (change: ActivityChange) => void
     /** `null` builds a manager without the names dep (pre-feature wiring). */
     names?: FakeNames | null
+    /** The host shell; defaults to the one the other tests use. */
+    shell?: () => HostShell
   } = {}
 ): {
   manager: SessionManager
@@ -187,7 +192,8 @@ function makeManager(
     fsExists: opts.fsExists ?? (() => true),
     hooks,
     onActivityChange: opts.onActivityChange,
-    ...(opts.names === null ? {} : { names })
+    ...(opts.names === null ? {} : { names }),
+    ...(opts.shell ? { shell: opts.shell } : {})
   })
   return { manager, config, port, emit, hooks, names }
 }
@@ -950,7 +956,9 @@ describe('SessionManager activity hooks', () => {
 
     const view = await manager.spawn('Claude', CWD)
 
-    expect(port.handles[0].plan.autoCommand).toBe('claude --settings C:\\app\\hooks.json')
+    expect(port.handles[0].plan.autoCommand).toBe(
+      'claude --mcp-config C:\\app\\mcp.json --settings C:\\app\\hooks.json'
+    )
     const token = port.envs[0]?.[ACTIVITY_TOKEN_ENV]
     expect(token).toBeTruthy()
     expect(hooks.registered).toEqual([{ token, sessionId: view.id }])
@@ -1151,6 +1159,155 @@ describe('SessionManager activity hooks', () => {
     for (const session of config.get().sessions) {
       expect(session).not.toHaveProperty('activity')
     }
+  })
+})
+
+describe('SessionManager set_context launch (SCTX-06)', () => {
+  const MCP = '--mcp-config C:\\app\\mcp.json'
+  const SETTINGS = '--settings C:\\app\\hooks.json'
+
+  it('launches Claude with --mcp-config right before --settings and never --strict-mcp-config (SCTX-06)', async () => {
+    const { manager, port } = makeManager()
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe(`claude ${MCP} ${SETTINGS}`)
+    expect(port.handles[0].plan.autoCommand).not.toContain('--strict-mcp-config')
+  })
+
+  it('keeps the agent own --mcp-config, placed first (SCTX-06)', async () => {
+    const { manager, config, port } = makeManager()
+    config.patch({
+      agents: [{ name: 'Claude', command: 'claude', args: ['--mcp-config', 'mine.json'] }]
+    })
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe(
+      `claude --mcp-config mine.json ${MCP} ${SETTINGS}`
+    )
+  })
+
+  it('carries the tool into a fork (SCTX-06)', async () => {
+    const { manager, port } = makeManager()
+    const view = await manager.spawn('Claude', CWD)
+    manager.handleHookEvent(view.id, hookEvent('SessionStart'))
+
+    await manager.fork(view.id)
+
+    expect(port.handles[1].plan.autoCommand).toContain(`${MCP} ${SETTINGS} --resume`)
+  })
+
+  it('carries the tool into a launch with a prompt, before -- (SCTX-06)', async () => {
+    const { manager, port } = makeManager()
+
+    await manager.spawn('Claude', CWD, undefined, undefined, 'review it')
+
+    expect(port.handles[0].plan.autoCommand).toContain(`claude ${MCP} ${SETTINGS} -- `)
+  })
+
+  it('carries the tool into a respawn (SCTX-06)', async () => {
+    const { manager, port } = makeManager()
+    const view = await manager.spawn('Claude', CWD)
+    port.handles[0].emitExit(0)
+
+    await manager.respawn(view.id)
+
+    expect(port.handles[1].plan.autoCommand).toBe(`claude ${MCP} ${SETTINGS}`)
+  })
+
+  it.each([
+    ['Codex', 'codex --full-auto'],
+    ['Copilot', 'gh copilot']
+  ])('leaves %s as it is today, with no tool (SCTX-06)', async (name, line) => {
+    const { manager, port, hooks } = makeManager()
+
+    await manager.spawn(name, CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe(line)
+    expect(port.envs[0]).toBeUndefined()
+    expect(hooks.registered).toEqual([])
+  })
+
+  it('leaves an ad-hoc claude as it is today, with no tool (SCTX-06)', async () => {
+    const { manager, port } = makeManager()
+
+    await manager.spawn('Ad-hoc', CWD, 'claude')
+
+    expect(port.handles[0].plan.autoCommand).toBe('claude')
+    expect(port.envs[0]).toBeUndefined()
+  })
+
+  it('leaves a Claude with its own --settings as it is today, with no tool (SCTX-06)', async () => {
+    const { manager, config, port } = makeManager()
+    config.patch({
+      agents: [{ name: 'Claude', command: 'claude', args: ['--settings', 'mine.json'] }]
+    })
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe('claude --settings mine.json')
+    expect(port.envs[0]).toBeUndefined()
+  })
+
+  it('launches plain claude when the hook server never started (SCTX-06)', async () => {
+    const { manager, port } = makeManager({ hooks: fakeHooks(null) })
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe('claude')
+  })
+
+  it('launches plain claude with no token when the MCP config is not published (SCTX-06)', async () => {
+    const hooks = fakeHooks()
+    hooks.mcpConfigPath = null
+    const { manager, port } = makeManager({ hooks })
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe('claude')
+    expect(port.envs[0]).toBeUndefined()
+    expect(hooks.registered).toEqual([])
+  })
+
+  it.each<[string, HostShell, string]>([
+    ['cmd', 'cmd', `claude --mcp-config "/a b/m.json" --settings /h/s.json`],
+    ['pwsh', 'pwsh', `claude --mcp-config '/a b/m.json' --settings /h/s.json`],
+    [
+      'posix',
+      { kind: 'posix', path: '/bin/bash' },
+      `claude --mcp-config '/a b/m.json' --settings /h/s.json`
+    ],
+    [
+      'fish',
+      { kind: 'fish', path: '/usr/bin/fish' },
+      `claude --mcp-config '/a b/m.json' --settings /h/s.json`
+    ]
+  ])('keeps a path with a space one argument under %s (SCTX-06)', async (_label, shell, line) => {
+    const hooks = fakeHooks()
+    hooks.settingsPath = '/h/s.json'
+    hooks.mcpConfigPath = '/a b/m.json'
+    const { manager, port } = makeManager({ hooks, shell: () => shell })
+
+    await manager.spawn('Claude', CWD)
+
+    expect(port.handles[0].plan.autoCommand).toBe(line)
+  })
+
+  it('starts no event for a Claude session that never calls the tool (SCTX-08)', async () => {
+    const { manager, port, emit } = makeManager()
+    const view = await manager.spawn('Claude', CWD)
+    expect(Object.keys(port.envs[0] ?? {}).sort()).toEqual(
+      [ACTIVITY_TOKEN_ENV, TASK_URL_ENV].sort()
+    )
+    const before = emit.events.length
+
+    manager.handleHookEvent(view.id, hookEvent('Stop'))
+
+    const channels = emit.events.slice(before).map((e) => e.channel)
+    expect(channels).not.toContain('session:task')
+    expect(channels).not.toContain('session:followed')
+    expect(channels).not.toContain('session:pr-reported')
   })
 })
 
@@ -1552,7 +1709,7 @@ describe('SessionManager spawn with a prompt', () => {
     const view = await manager.spawn('Claude', CWD, undefined, undefined, PROMPT)
 
     expect(port.handles[0].plan.autoCommand).toBe(
-      MOVE_PROMPT + '& claude --settings C:\\app\\hooks.json -- $p'
+      MOVE_PROMPT + '& claude --mcp-config C:\\app\\mcp.json --settings C:\\app\\hooks.json -- $p'
     )
     const token = port.envs[0]?.[ACTIVITY_TOKEN_ENV]
     expect(token).toBeTruthy()
@@ -1600,7 +1757,9 @@ describe('SessionManager spawn with a prompt', () => {
     await manager.respawn(view.id)
 
     expect(port.handles[1].plan.file).toBe('cmd.exe')
-    expect(port.handles[1].plan.autoCommand).toBe('claude --settings C:\\app\\hooks.json')
+    expect(port.handles[1].plan.autoCommand).toBe(
+      'claude --mcp-config C:\\app\\mcp.json --settings C:\\app\\hooks.json'
+    )
     expect(port.envs[1]).not.toHaveProperty('PLAYGROUND_PROMPT')
   })
 
@@ -1644,25 +1803,50 @@ describe('SessionManager follows the worktree the agent edits (SFWT)', () => {
   const API_FILE = 'D:\\work\\acme\\.wt-api-4822-rate-limit\\src\\limit.ts'
   const LINK: SessionTask = { id: 4821, title: 'Fix login' }
 
-  /** `match`/`resolve` over a fixed list; a worktree in `slow` answers once its promise settles. */
+  /**
+   * `match`/`resolve` over a fixed list; a worktree in `slow` answers once its promise settles.
+   * `resolveFresh` lists again: the `unlisted` paths exist on disk and appear only then.
+   */
   interface FakeWorktrees {
     paths: string[]
     slow: Map<string, Promise<void>>
+    /** Exist on disk, but only a fresh listing finds them. */
+    unlisted: string[]
+    /** Makes `resolveFresh` fail its listing for a path it does not find. */
+    failing: boolean
+    /** The arguments of each `resolveFresh` call. */
+    asked: Array<[string, string]>
     match(path: string): string | null
     resolve(path: string): Promise<string | null>
+    resolveFresh(path: string, launchFolder: string): Promise<FreshWorktree>
+    resolveAnywhere(path: string): Promise<FreshWorktree>
   }
 
   function fakeWorktrees(paths: string[]): FakeWorktrees {
     const fake: FakeWorktrees = {
       paths,
       slow: new Map(),
+      unlisted: [],
+      failing: false,
+      asked: [],
       match: (path) => deepestContaining(fake.paths, path),
       resolve: async (path) => {
         const hit = deepestContaining(fake.paths, path)
         const gate = hit === null ? undefined : fake.slow.get(hit)
         if (gate) await gate
         return hit
-      }
+      },
+      resolveFresh: async (path, launchFolder) => {
+        fake.asked.push([path, launchFolder])
+        fake.paths = [...fake.paths, ...fake.unlisted]
+        fake.unlisted = []
+        const hit = deepestContaining(fake.paths, path)
+        const gate = hit === null ? undefined : fake.slow.get(hit)
+        if (gate) await gate
+        if (hit !== null) return { kind: 'found', path: hit }
+        return { kind: fake.failing ? 'failed' : 'unknown' }
+      },
+      resolveAnywhere: async () => ({ kind: 'unknown' })
     }
     return fake
   }
@@ -1672,7 +1856,7 @@ describe('SessionManager follows the worktree the agent edits (SFWT)', () => {
       seed?: PersistedSession[]
       fsExists?: (path: string) => boolean
       /** `null` builds a manager without the worktrees dep (feature off). */
-      worktrees?: FakeWorktrees | null
+      worktrees?: NonNullable<SessionManagerDeps['worktrees']> | null
       onActivityChange?: (change: ActivityChange) => void
     } = {}
   ): {
@@ -1974,6 +2158,609 @@ describe('SessionManager follows the worktree the agent edits (SFWT)', () => {
     expect(followedEvents(h.emit)).toEqual([])
     expect(h.followed).toEqual([])
   })
+
+  describe('when the agent reports a worktree (SCTX)', () => {
+    const SUB = `${FIX}\\src`
+    const MISSING = 'D:\\nowhere\\x'
+    const OUTSIDE = 'D:\\other\\x'
+    const NOT_RUNNING = 'Playground is not running this session. Nothing was changed.'
+
+    /** Reports `API` while its listing is held, stops the session, and maybe respawns it. */
+    async function listingThatStops(
+      args: Record<string, unknown>,
+      respawn: boolean
+    ): Promise<{
+      h: ReturnType<typeof following>
+      id: string
+      answer: { text: string; isError: boolean }
+    }> {
+      const worktrees = fakeWorktrees([ROOT, FIX, API])
+      let release!: () => void
+      worktrees.slow.set(
+        API,
+        new Promise<void>((resolve) => {
+          release = resolve
+        })
+      )
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+      const answer = h.manager.reportContext(view.id, args)
+      await settle()
+      expect(worktrees.asked).toEqual([[API, ROOT]])
+      const stopping = h.manager.stop(view.id)
+      h.port.handles[0].emitExit(0)
+      await stopping
+      if (respawn) await h.manager.respawn(view.id)
+      release()
+      return { h, id: view.id, answer: await answer }
+    }
+
+    it('moves the session to the reported worktree before any edit, and answers with its path (SCTX-20)', async () => {
+      const worktrees = fakeWorktrees([ROOT])
+      worktrees.unlisted = [FIX]
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, { worktree: SUB, taskId: 12345 })
+
+      expect(answer).toEqual({
+        text: `Playground updated: task #12345, worktree ${FIX}.`,
+        isError: false
+      })
+      expect(persisted(h.config, view.id)?.followedPath).toBe(FIX)
+      expect(persisted(h.config, view.id)?.task).toEqual({ id: 12345, title: null })
+      expect(followedEvents(h.emit)).toEqual([{ id: view.id, followedPath: FIX }])
+      expect(h.followed).toEqual([[view.id, FIX]])
+    })
+
+    it('lists the worktrees again on every report, asking with the launch folder (SCTX-20)', async () => {
+      const worktrees = fakeWorktrees([ROOT, FIX, API])
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      await h.manager.reportContext(view.id, { worktree: FIX })
+      await h.manager.reportContext(view.id, { worktree: API })
+
+      expect(worktrees.asked).toEqual([
+        [FIX, ROOT],
+        [API, ROOT]
+      ])
+    })
+
+    it('takes a path with .. to the worktree it leads to (SCTX-20)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, {
+        worktree: 'D:/work/acme/.wt-app-4821-fix-login/../.wt-api-4822-rate-limit'
+      })
+
+      expect(answer).toEqual({ text: `Playground updated: worktree ${API}.`, isError: false })
+      expect(persisted(h.config, view.id)?.followedPath).toBe(API)
+      expect(h.followed).toEqual([[view.id, API]])
+    })
+
+    it.each([
+      ['no worktree', { taskId: 1 }],
+      ['a worktree that is not absolute', { worktree: 'repo' }],
+      ['a worktree missing from disk', { worktree: MISSING }]
+    ])('lists nothing for a report with %s (SCTX-20)', async (_label, args) => {
+      const worktrees = fakeWorktrees([ROOT, FIX, API])
+      const h = following({ worktrees, fsExists: (path) => path !== MISSING })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      await h.manager.reportContext(view.id, args)
+
+      expect(worktrees.asked).toEqual([])
+      expect(h.followed).toEqual([])
+      expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+    })
+
+    it('moves the session back to its launch folder when the agent reports it (SCTX-21)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+      await h.manager.reportContext(view.id, { worktree: FIX })
+
+      const answer = await h.manager.reportContext(view.id, { worktree: ROOT })
+
+      expect(answer).toEqual({ text: `Playground updated: worktree ${ROOT}.`, isError: false })
+      expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+      expect(followedEvents(h.emit)).toEqual([
+        { id: view.id, followedPath: FIX },
+        { id: view.id, followedPath: null }
+      ])
+      expect(h.followed).toEqual([
+        [view.id, FIX],
+        [view.id, null]
+      ])
+    })
+
+    it('does not move back when the agent only edits in the launch worktree (SCTX-21)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+      await h.manager.reportContext(view.id, { worktree: FIX })
+
+      h.manager.handleHookEvent(view.id, edit('Edit', 'D:\\work\\acme\\README.md'))
+      await settle()
+
+      expect(persisted(h.config, view.id)?.followedPath).toBe(FIX)
+      expect(h.followed).toEqual([[view.id, FIX]])
+    })
+
+    it('moves a session to a third worktree the agent edits after a report moved it (SCTX-21)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+      await h.manager.reportContext(view.id, { worktree: FIX })
+
+      h.manager.handleHookEvent(view.id, edit('Edit', API_FILE))
+      await settle()
+
+      expect(persisted(h.config, view.id)?.followedPath).toBe(API)
+      expect(h.followed).toEqual([
+        [view.id, FIX],
+        [view.id, API]
+      ])
+    })
+
+    it('answers the same and changes nothing for the worktree already followed (SCTX-22)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+      await h.manager.reportContext(view.id, { worktree: FIX })
+      const patch = vi.spyOn(h.config, 'patch')
+
+      const answer = await h.manager.reportContext(view.id, { worktree: FIX })
+
+      expect(answer).toEqual({ text: `Playground updated: worktree ${FIX}.`, isError: false })
+      expect(followedEvents(h.emit)).toEqual([{ id: view.id, followedPath: FIX }])
+      expect(h.followed).toEqual([[view.id, FIX]])
+      expect(patch).not.toHaveBeenCalled()
+    })
+
+    it('answers the same and changes nothing for the launch folder the session is in (SCTX-22)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+      const patch = vi.spyOn(h.config, 'patch')
+
+      const answer = await h.manager.reportContext(view.id, { worktree: ROOT })
+
+      expect(answer).toEqual({ text: `Playground updated: worktree ${ROOT}.`, isError: false })
+      expect(followedEvents(h.emit)).toEqual([])
+      expect(h.followed).toEqual([])
+      expect(patch).not.toHaveBeenCalled()
+    })
+
+    it('decides the launch folder from a listing made for the report, not an empty memory (SCTX-29)', async () => {
+      const worktrees = fakeWorktrees([])
+      worktrees.unlisted = [ROOT, FIX]
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const home = await h.manager.reportContext(view.id, { worktree: ROOT })
+
+      expect(home).toEqual({ text: `Playground updated: worktree ${ROOT}.`, isError: false })
+      expect(h.followed).toEqual([])
+      await h.manager.reportContext(view.id, { worktree: FIX })
+      expect(h.followed).toEqual([[view.id, FIX]])
+    })
+
+    it('refuses a path missing from disk, and changes nothing (SCTX-13)', async () => {
+      const h = following({ fsExists: (path) => path !== MISSING })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, { worktree: MISSING })
+
+      expect(answer).toEqual({
+        text: `worktree: ${MISSING} does not exist. Nothing was changed.`,
+        isError: true
+      })
+      expect(h.followed).toEqual([])
+      expect(followedEvents(h.emit)).toEqual([])
+    })
+
+    it('refuses a path in no known worktree, and changes nothing (SCTX-13)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, { worktree: OUTSIDE })
+
+      expect(answer).toEqual({
+        text: `worktree: ${OUTSIDE} is not in a worktree Playground knows. Send the path as "git worktree list" prints it. Nothing was changed.`,
+        isError: true
+      })
+      expect(h.followed).toEqual([])
+    })
+
+    it('refuses a path when the listing failed, and changes nothing (SCTX-13)', async () => {
+      const worktrees = fakeWorktrees([ROOT, FIX, API])
+      worktrees.failing = true
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, { worktree: OUTSIDE })
+
+      expect(answer).toEqual({
+        text: 'worktree: Playground could not list the worktrees. Nothing was changed.',
+        isError: true
+      })
+      expect(h.followed).toEqual([])
+    })
+
+    it('refuses a path when the manager has no worktrees, and changes nothing (SCTX-13)', async () => {
+      const h = following({ worktrees: null })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, { worktree: OUTSIDE })
+
+      expect(answer).toEqual({
+        text: 'worktree: Playground could not list the worktrees. Nothing was changed.',
+        isError: true
+      })
+      expect(h.followed).toEqual([])
+    })
+
+    it('names a refused path with .. as the agent sent it (SCTX-13)', async () => {
+      const sent = 'D:/other/../elsewhere'
+      const missing = normalize('D:/elsewhere')
+      const gone = following({ fsExists: (path) => path !== missing })
+      const goneView = await gone.manager.spawn('Claude', ROOT)
+      expect(await gone.manager.reportContext(goneView.id, { worktree: sent })).toEqual({
+        text: `worktree: ${sent} does not exist. Nothing was changed.`,
+        isError: true
+      })
+
+      const unknown = following()
+      const unknownView = await unknown.manager.spawn('Claude', ROOT)
+      expect(await unknown.manager.reportContext(unknownView.id, { worktree: sent })).toEqual({
+        text: `worktree: ${sent} is not in a worktree Playground knows. Send the path as "git worktree list" prints it. Nothing was changed.`,
+        isError: true
+      })
+    })
+
+    it('refuses the whole call, the task included, when the reported worktree is missing (SCTX-14)', async () => {
+      const h = following({ fsExists: (path) => path !== MISSING })
+      const view = await h.manager.spawn('Claude', ROOT, undefined, LINK)
+
+      const answer = await h.manager.reportContext(view.id, {
+        taskId: 12345,
+        worktree: MISSING,
+        pr: 0
+      })
+
+      expect(answer).toEqual({
+        text: `worktree: ${MISSING} does not exist. pr: must be a positive whole number. Nothing was changed.`,
+        isError: true
+      })
+      expect(persisted(h.config, view.id)?.task).toEqual(LINK)
+      expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+      expect(h.taskChanges).toEqual([])
+      expect(h.followed).toEqual([])
+    })
+
+    it('refuses a reachable worktree with a bad pr, and moves nothing or links no task (SCTX-14)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = await h.manager.reportContext(view.id, {
+        taskId: 12345,
+        worktree: FIX,
+        pr: 0
+      })
+
+      expect(answer).toEqual({
+        text: 'pr: must be a positive whole number. Nothing was changed.',
+        isError: true
+      })
+      expect(persisted(h.config, view.id)?.task).toBeUndefined()
+      expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+      expect(h.taskChanges).toEqual([])
+      expect(h.followed).toEqual([])
+    })
+
+    it.each([
+      ['stops', { worktree: API, taskId: 9 }, false],
+      ['stops and is respawned', { worktree: API, taskId: 9 }, true],
+      ['stops, with a bad pr in the call', { worktree: API, taskId: 9, pr: 0 }, false]
+    ])(
+      'answers that the session is not running when it %s while listing, and changes nothing (SCTX-15)',
+      async (_label, args, respawn) => {
+        const { h, id, answer } = await listingThatStops(args, respawn)
+
+        expect(answer).toEqual({ text: NOT_RUNNING, isError: true })
+        expect(persisted(h.config, id)?.task).toBeUndefined()
+        expect(persisted(h.config, id)).not.toHaveProperty('followedPath')
+        expect(followedEvents(h.emit)).toEqual([])
+        expect(h.followed).toEqual([])
+        expect(h.taskChanges).toEqual([])
+      }
+    )
+
+    it('applies a report and an edit in arrival order, even when the report is slow (SCTX-17)', async () => {
+      const worktrees = fakeWorktrees([ROOT, FIX, API])
+      let release!: () => void
+      worktrees.slow.set(
+        FIX,
+        new Promise<void>((resolve) => {
+          release = resolve
+        })
+      )
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', ROOT)
+
+      const answer = h.manager.reportContext(view.id, { worktree: FIX })
+      h.manager.handleHookEvent(view.id, edit('Write', API_FILE))
+      await settle()
+      release()
+      await answer
+      await settle()
+
+      expect(h.followed).toEqual([
+        [view.id, FIX],
+        [view.id, API]
+      ])
+    })
+
+    // A worktree git keeps outside every workspace: the real KnownWorktrees lists it, with no replace.
+    describe('with a worktree outside every workspace', () => {
+      const OUT = 'E:\\outside\\z'
+      const OTHER_OUT = 'E:\\outside\\w'
+
+      /** The real cache; `reread` lists every worktree at once, as git does for a repo. */
+      function outsideWorktrees(reread?: () => Promise<string[]>): KnownWorktrees {
+        return new KnownWorktrees({
+          workspaces: () => ['D:\\work'],
+          logError: () => {},
+          reread: reread ?? (async () => [ROOT, FIX, OUT, OTHER_OUT])
+        })
+      }
+
+      it('moves back to the launch folder when the agent reports the worktree it was born in (SCTX-21)', async () => {
+        const h = following({ worktrees: outsideWorktrees() })
+        const view = await h.manager.spawn('Claude', OUT)
+
+        const toRoot = await h.manager.reportContext(view.id, { worktree: ROOT })
+        expect(toRoot).toEqual({ text: `Playground updated: worktree ${ROOT}.`, isError: false })
+        expect(persisted(h.config, view.id)?.followedPath).toBe(ROOT)
+
+        const back = await h.manager.reportContext(view.id, { worktree: OUT })
+        expect(back).toEqual({ text: `Playground updated: worktree ${OUT}.`, isError: false })
+        expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+        expect(h.followed).toEqual([
+          [view.id, ROOT],
+          [view.id, null]
+        ])
+      })
+
+      it('answers the launch worktree without writing or announcing when the cache is empty (SCTX-22, SCTX-29)', async () => {
+        const h = following({ worktrees: outsideWorktrees() })
+        const view = await h.manager.spawn('Claude', OUT)
+        const patch = vi.spyOn(h.config, 'patch')
+
+        const answer = await h.manager.reportContext(view.id, { worktree: OUT })
+
+        expect(answer).toEqual({ text: `Playground updated: worktree ${OUT}.`, isError: false })
+        expect(h.followed).toEqual([])
+        expect(followedEvents(h.emit)).toEqual([])
+        expect(patch).not.toHaveBeenCalled()
+      })
+
+      it('moves the session to another worktree outside every workspace (SCTX-20)', async () => {
+        const h = following({ worktrees: outsideWorktrees() })
+        const view = await h.manager.spawn('Claude', OUT)
+
+        const answer = await h.manager.reportContext(view.id, { worktree: OTHER_OUT })
+
+        expect(answer).toEqual({
+          text: `Playground updated: worktree ${OTHER_OUT}.`,
+          isError: false
+        })
+        expect(persisted(h.config, view.id)?.followedPath).toBe(OTHER_OUT)
+        expect(h.followed).toEqual([[view.id, OTHER_OUT]])
+      })
+
+      it('refuses a path no listing holds, with the full unknown-worktree text, and moves nothing (SCTX-13)', async () => {
+        const h = following({ worktrees: outsideWorktrees() })
+        const view = await h.manager.spawn('Claude', OUT)
+
+        const answer = await h.manager.reportContext(view.id, { worktree: 'E:\\elsewhere\\x' })
+
+        expect(answer).toEqual({
+          text: 'worktree: E:\\elsewhere\\x is not in a worktree Playground knows. Send the path as "git worktree list" prints it. Nothing was changed.',
+          isError: true
+        })
+        expect(h.followed).toEqual([])
+      })
+
+      it('answers that the session is not running when it stops during the listing, and changes nothing (SCTX-15)', async () => {
+        let started = 0
+        let release!: () => void
+        const gate = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        const h = following({
+          worktrees: outsideWorktrees(async () => {
+            started += 1
+            await gate
+            return [ROOT, FIX, OUT]
+          })
+        })
+        const view = await h.manager.spawn('Claude', OUT)
+
+        const answer = h.manager.reportContext(view.id, { worktree: OUT, taskId: 9 })
+        await settle()
+        expect(started).toBe(1)
+        const stopping = h.manager.stop(view.id)
+        h.port.handles[0].emitExit(0)
+        await stopping
+        release()
+
+        expect(await answer).toEqual({ text: NOT_RUNNING, isError: true })
+        expect(persisted(h.config, view.id)?.task).toBeUndefined()
+        expect(persisted(h.config, view.id)).not.toHaveProperty('followedPath')
+        expect(h.followed).toEqual([])
+        expect(h.taskChanges).toEqual([])
+      })
+    })
+  })
+
+  describe('when the agent reports a pull request (SCTX)', () => {
+    const LAUNCH = `${ROOT}\\src`
+    const MISSING = 'D:\\nowhere\\x'
+    const NOT_RUNNING = 'Playground is not running this session. Nothing was changed.'
+
+    /** The contents of each `session:pr-reported`, in the order they went out. */
+    const prNotices = (emit: EmitFnRecorder): unknown[] =>
+      emit.events.filter((e) => e.channel === 'session:pr-reported').map((e) => e.payload)
+
+    it('answers at once and names the launch worktree when nothing else says where (SCTX-23)', async () => {
+      const worktrees = fakeWorktrees([ROOT, FIX])
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', LAUNCH)
+
+      const answer = await h.manager.reportContext(view.id, { pr: 42 })
+
+      expect(answer).toEqual({
+        text: 'Playground updated: looking up pull request 42.',
+        isError: false
+      })
+      expect(prNotices(h.emit)).toEqual([{ id: view.id, worktreePath: ROOT, taskId: null, pr: 42 }])
+      expect(worktrees.asked).toEqual([])
+    })
+
+    it('names the worktree the session follows (SCTX-23)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', LAUNCH)
+      await h.manager.reportContext(view.id, { worktree: FIX })
+
+      await h.manager.reportContext(view.id, { pr: 43 })
+
+      expect(prNotices(h.emit)).toEqual([{ id: view.id, worktreePath: FIX, taskId: null, pr: 43 }])
+    })
+
+    it('names the launch worktree from a listing made now, before the memory holds it (SCTX-23)', async () => {
+      const worktrees = fakeWorktrees([])
+      worktrees.unlisted = [ROOT]
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', LAUNCH)
+
+      await h.manager.reportContext(view.id, { pr: 42 })
+
+      expect(prNotices(h.emit)).toEqual([{ id: view.id, worktreePath: ROOT, taskId: null, pr: 42 }])
+      expect(worktrees.asked).toEqual([[LAUNCH, LAUNCH]])
+    })
+
+    it.each([
+      [
+        'a folder in no known worktree',
+        'D:\\other\\x',
+        (): FakeWorktrees => fakeWorktrees([ROOT, FIX])
+      ],
+      [
+        'a folder whose listing fails',
+        LAUNCH,
+        (): FakeWorktrees => {
+          const failing = fakeWorktrees([])
+          failing.failing = true
+          return failing
+        }
+      ],
+      ['a manager without worktrees', LAUNCH, (): FakeWorktrees | null => null]
+    ])('names the folder itself for %s (SCTX-23)', async (_label, launch, make) => {
+      const h = following({ worktrees: make() })
+      const view = await h.manager.spawn('Claude', launch)
+
+      await h.manager.reportContext(view.id, { pr: 42 })
+
+      expect(prNotices(h.emit)).toEqual([
+        { id: view.id, worktreePath: launch, taskId: null, pr: 42 }
+      ])
+    })
+
+    it('names the linked task when the session follows no worktree (SCTX-23)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', ROOT, undefined, LINK)
+
+      await h.manager.reportContext(view.id, { pr: 42 })
+      await h.manager.reportContext(view.id, { taskId: 12345, pr: 43 })
+
+      expect(prNotices(h.emit)).toEqual([
+        { id: view.id, worktreePath: ROOT, taskId: 4821, pr: 42 },
+        { id: view.id, worktreePath: ROOT, taskId: 12345, pr: 43 }
+      ])
+    })
+
+    it('names the reported worktree with no task, and the launch worktree with the linked task (SCTX-23, SCTX-26)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', LAUNCH, undefined, LINK)
+
+      await h.manager.reportContext(view.id, { worktree: FIX, pr: 42 })
+      await h.manager.reportContext(view.id, { worktree: ROOT, pr: 43 })
+
+      expect(prNotices(h.emit)).toEqual([
+        { id: view.id, worktreePath: FIX, taskId: null, pr: 42 },
+        { id: view.id, worktreePath: ROOT, taskId: 4821, pr: 43 }
+      ])
+    })
+
+    it('sends the worktree and the notice in that order, when one call carries both (SCTX-26)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', LAUNCH)
+
+      await h.manager.reportContext(view.id, { pr: 42, worktree: FIX })
+
+      expect(prNotices(h.emit)).toEqual([{ id: view.id, worktreePath: FIX, taskId: null, pr: 42 }])
+      const order = h.emit.events
+        .map((e) => e.channel)
+        .filter((c) => c === 'session:followed' || c === 'session:pr-reported')
+      expect(order).toEqual(['session:followed', 'session:pr-reported'])
+    })
+
+    it.each([
+      ['a task that is not a number above zero', { pr: 42, taskId: 0 }],
+      ['a worktree missing from disk', { pr: 42, worktree: MISSING }]
+    ])('takes no notice for a refused call with %s (SCTX-14)', async (_label, args) => {
+      const h = following({ fsExists: (path) => path !== MISSING })
+      const view = await h.manager.spawn('Claude', LAUNCH)
+
+      const answer = await h.manager.reportContext(view.id, args)
+
+      expect(answer.isError).toBe(true)
+      expect(prNotices(h.emit)).toEqual([])
+    })
+
+    it('takes no notice for a task alone (SCTX-23)', async () => {
+      const h = following()
+      const view = await h.manager.spawn('Claude', LAUNCH)
+
+      await h.manager.reportContext(view.id, { taskId: 12345 })
+
+      expect(prNotices(h.emit)).toEqual([])
+    })
+
+    it('takes no notice when the session stops while the launch folder is listed (SCTX-15)', async () => {
+      const worktrees = fakeWorktrees([])
+      worktrees.unlisted = [ROOT]
+      let release!: () => void
+      worktrees.slow.set(
+        ROOT,
+        new Promise<void>((resolve) => {
+          release = resolve
+        })
+      )
+      const h = following({ worktrees })
+      const view = await h.manager.spawn('Claude', LAUNCH)
+      const answer = h.manager.reportContext(view.id, { pr: 42, taskId: 9 })
+      await settle()
+      expect(worktrees.asked).toEqual([[LAUNCH, LAUNCH]])
+      const stopping = h.manager.stop(view.id)
+      h.port.handles[0].emitExit(0)
+      await stopping
+      release()
+
+      expect(await answer).toEqual({ text: NOT_RUNNING, isError: true })
+      expect(prNotices(h.emit)).toEqual([])
+      expect(persisted(h.config, view.id)?.task).toBeUndefined()
+    })
+  })
 })
 
 describe('SessionManager fork eligibility (FORK-09, FORK-10, FORK-11)', () => {
@@ -2043,7 +2830,7 @@ describe('SessionManager fork eligibility (FORK-09, FORK-10, FORK-11)', () => {
 
 describe('SessionManager fork (FORK)', () => {
   const CLAUDE_ID = 'claude-side-id'
-  const HOOKED = 'claude --settings C:\\app\\hooks.json'
+  const HOOKED = 'claude --mcp-config C:\\app\\mcp.json --settings C:\\app\\hooks.json'
   const LINK: SessionTask = { id: 4821, title: 'Fix login' }
   const persisted = (config: ConfigStore, id: string): PersistedSession | undefined =>
     config.get().sessions.find((s) => s.id === id)
@@ -2079,7 +2866,7 @@ describe('SessionManager fork (FORK)', () => {
     await h.manager.fork(src)
 
     expect(h.port.handles[1].plan.autoCommand).toBe(
-      `claude --model opus --settings C:\\app\\hooks.json --resume ${CLAUDE_ID} --fork-session`
+      `claude --model opus --mcp-config C:\\app\\mcp.json --settings C:\\app\\hooks.json --resume ${CLAUDE_ID} --fork-session`
     )
   })
 
@@ -2212,5 +2999,353 @@ describe('SessionManager fork (FORK)', () => {
     await expect(h.manager.fork(src)).rejects.toThrow('Cannot create process')
 
     expect(h.config.get().sessions.map((s) => s.id)).toEqual([src])
+  })
+})
+
+describe('SessionManager applies what the agent reports (SCTX)', () => {
+  const ROOT = 'D:\\work\\acme'
+  const FIX = 'D:\\work\\acme\\.wt-app-4821-fix-login'
+  const FIX_FILE = 'D:\\work\\acme\\.wt-app-4821-fix-login\\src\\login.ts'
+  const OTHER: SessionTask = { id: 1, title: 'Other task' }
+  const STOPPED = {
+    text: 'Playground is not running this session. Nothing was changed.',
+    isError: true
+  }
+
+  interface ReportOpts {
+    /** What the listener for a reported task does; `null` builds a manager without one. */
+    reported?: ((task: SessionTask) => unknown) | null
+    /** Called after each `taskChanged` is recorded; may throw. */
+    taskChanged?: () => void
+    /** The worktree lookup an edit waits on. */
+    resolve?: (path: string) => Promise<string | null>
+  }
+
+  interface Reporting {
+    manager: SessionManager
+    config: ConfigStore
+    port: ReturnType<typeof fakePort>
+    emit: EmitFnRecorder
+    id: string
+    tasks: SessionTask[]
+    changed: Array<[string, SessionTask | null]>
+  }
+
+  /** A running Claude session in a fresh config, with every observer recorded. */
+  async function reporting(opts: ReportOpts = {}): Promise<Reporting> {
+    const dir = mkdtempSync(join(tmpdir(), 'sm-report-'))
+    dirs.push(dir)
+    const config = new ConfigStore(dir)
+    const port = fakePort()
+    const emit = recordingEmit()
+    const tasks: SessionTask[] = []
+    const changed: Array<[string, SessionTask | null]> = []
+    const manager = new SessionManager({
+      port,
+      config,
+      emit: emit as unknown as EmitFn,
+      fsExists: () => true,
+      hooks: fakeHooks(),
+      lifecycle: {
+        started: () => {},
+        ended: () => {},
+        taskChanged: (id, task) => {
+          changed.push([id, task])
+          opts.taskChanged?.()
+        },
+        followedChanged: () => {}
+      },
+      worktrees: {
+        match: () => ROOT,
+        resolve: opts.resolve ?? (async () => FIX),
+        resolveFresh: async () => ({ kind: 'found', path: FIX }),
+        resolveAnywhere: async () => ({ kind: 'unknown' })
+      },
+      ...(opts.reported === null
+        ? {}
+        : {
+            onTaskReported: (task: SessionTask) => {
+              tasks.push(task)
+              return opts.reported?.(task)
+            }
+          })
+    })
+    const view = await manager.spawn('Claude', ROOT)
+    return { manager, config, port, emit, id: view.id, tasks, changed }
+  }
+
+  /** A resolve for edits that answers only once the returned `release` is called. */
+  function held(): { resolve: (path: string) => Promise<string | null>; release: () => void } {
+    let release = (): void => {}
+    const gate = new Promise<void>((open) => {
+      release = () => open()
+    })
+    return {
+      resolve: async () => {
+        await gate
+        return FIX
+      },
+      release
+    }
+  }
+
+  const edit = (): Record<string, unknown> =>
+    hookEvent('PostToolUse', { tool_name: 'Edit', tool_input: { file_path: FIX_FILE } })
+
+  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+  const persistedTask = (h: Reporting): SessionTask | undefined =>
+    h.config.get().sessions.find((s) => s.id === h.id)?.task
+
+  const taskEvents = (emit: EmitFnRecorder): unknown[] =>
+    emit.events.filter((e) => e.channel === 'session:task').map((e) => e.payload)
+
+  const followedEvents = (emit: EmitFnRecorder): unknown[] =>
+    emit.events.filter((e) => e.channel === 'session:followed').map((e) => e.payload)
+
+  /** The order the session's task links and followed moves were announced in. */
+  const order = (emit: EmitFnRecorder): Array<string | number> =>
+    emit.events.flatMap<string | number>((e) => {
+      if (e.channel === 'session:followed') return ['followed']
+      if (e.channel === 'session:task') return [(e.payload as { task: SessionTask }).task.id]
+      return []
+    })
+
+  /** Stops the session's PTY and waits for its exit, as the app does. */
+  async function stop(h: Reporting): Promise<void> {
+    const stopping = h.manager.stop(h.id)
+    h.port.handles[0].emitExit(0)
+    await stopping
+  }
+
+  /** Forget what the setup of a case announced, so the case counts only its own events. */
+  function clearRecords(h: Reporting): void {
+    h.emit.events.length = 0
+    h.changed.length = 0
+    h.tasks.length = 0
+  }
+
+  it('links the task an agent reports, the way the picker does, and tells the listener (SCTX-18)', async () => {
+    const h = await reporting()
+
+    const answer = await h.manager.reportContext(h.id, { taskId: 12345 })
+
+    expect(answer).toEqual({ text: 'Playground updated: task #12345.', isError: false })
+    expect(persistedTask(h)).toEqual({ id: 12345, title: null })
+    expect(taskEvents(h.emit)).toEqual([{ id: h.id, task: { id: 12345, title: null } }])
+    expect(h.changed).toEqual([[h.id, { id: 12345, title: null }]])
+    expect(h.tasks).toEqual([{ id: 12345, title: null }])
+  })
+
+  it('answers without waiting for the listener of a reported task (SCTX-18)', async () => {
+    const h = await reporting({ reported: () => new Promise<void>(() => {}) })
+
+    await expect(h.manager.reportContext(h.id, { taskId: 12345 })).resolves.toEqual({
+      text: 'Playground updated: task #12345.',
+      isError: false
+    })
+    expect(persistedTask(h)).toEqual({ id: 12345, title: null })
+  })
+
+  it('keeps the link and the success answer when the listener of a reported task throws (SCTX-18)', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const h = await reporting({
+        reported: () => {
+          throw new Error('Azure DevOps is down')
+        }
+      })
+
+      expect(await h.manager.reportContext(h.id, { taskId: 12345 })).toEqual({
+        text: 'Playground updated: task #12345.',
+        isError: false
+      })
+      expect(persistedTask(h)).toEqual({ id: 12345, title: null })
+      expect(error).toHaveBeenCalled()
+    } finally {
+      error.mockRestore()
+    }
+  })
+
+  it('links a reported task when no listener is wired (SCTX-18)', async () => {
+    const h = await reporting({ reported: null })
+
+    expect(await h.manager.reportContext(h.id, { taskId: 12345 })).toEqual({
+      text: 'Playground updated: task #12345.',
+      isError: false
+    })
+    expect(persistedTask(h)).toEqual({ id: 12345, title: null })
+  })
+
+  it('answers the same as before, and changes nothing, for the task the session already has (SCTX-19)', async () => {
+    const h = await reporting()
+    h.manager.setTask(h.id, { id: 12345, title: 'Fix login' })
+    clearRecords(h)
+
+    expect(await h.manager.reportContext(h.id, { taskId: 12345 })).toEqual({
+      text: 'Playground updated: task #12345.',
+      isError: false
+    })
+    expect(persistedTask(h)).toEqual({ id: 12345, title: 'Fix login' })
+    expect(taskEvents(h.emit)).toEqual([])
+    expect(h.changed).toEqual([])
+    expect(h.tasks).toEqual([])
+  })
+
+  it.each([
+    [
+      'a number that is not a positive whole one',
+      { taskId: 12345, pr: 0 },
+      'pr: must be a positive whole number. Nothing was changed.'
+    ],
+    [
+      'a worktree that is not an absolute path',
+      { taskId: 12345, worktree: 'repo' },
+      'worktree: must be an absolute path. Nothing was changed.'
+    ],
+    [
+      'a field set_context does not have',
+      { taskId: 12345, branch: 'x' },
+      'branch: is not a field of set_context. Nothing was changed.'
+    ]
+  ])(
+    'refuses a report with %s as an error and changes nothing (SCTX-14)',
+    async (_label, args, text) => {
+      const h = await reporting()
+      h.manager.setTask(h.id, OTHER)
+      clearRecords(h)
+
+      expect(await h.manager.reportContext(h.id, args)).toEqual({ text, isError: true })
+      expect(persistedTask(h)).toEqual(OTHER)
+      expect(taskEvents(h.emit)).toEqual([])
+      expect(h.changed).toEqual([])
+      expect(h.tasks).toEqual([])
+    }
+  )
+
+  it('answers that Playground is not running for an unknown session (SCTX-15)', async () => {
+    const h = await reporting()
+
+    expect(await h.manager.reportContext('no-such-session', { taskId: 1 })).toEqual(STOPPED)
+    expect(persistedTask(h)).toBeUndefined()
+  })
+
+  it('refuses a report to a stopped session before any other refusal (SCTX-15)', async () => {
+    const h = await reporting()
+    await stop(h)
+
+    expect(await h.manager.reportContext(h.id, { pr: 0 })).toEqual(STOPPED)
+    expect(persistedTask(h)).toBeUndefined()
+  })
+
+  it('drops a queued report when the session stops before it applies (SCTX-15)', async () => {
+    const gate = held()
+    const h = await reporting({ resolve: gate.resolve })
+    h.manager.handleHookEvent(h.id, edit())
+    const answer = h.manager.reportContext(h.id, { taskId: 12345 })
+
+    await stop(h)
+    gate.release()
+
+    expect(await answer).toEqual(STOPPED)
+    expect(persistedTask(h)).toBeUndefined()
+    expect(taskEvents(h.emit)).toEqual([])
+    expect(h.tasks).toEqual([])
+  })
+
+  it('does not apply a queued report to the run that replaced the stopped one (SCTX-15)', async () => {
+    const gate = held()
+    const h = await reporting({ resolve: gate.resolve })
+    h.manager.handleHookEvent(h.id, edit())
+    const answer = h.manager.reportContext(h.id, { taskId: 12345 })
+
+    await stop(h)
+    await h.manager.respawn(h.id)
+    gate.release()
+
+    expect(await answer).toEqual(STOPPED)
+    expect(h.port.handles).toHaveLength(2)
+    expect(persistedTask(h)).toBeUndefined()
+    expect(taskEvents(h.emit)).toEqual([])
+    expect(h.tasks).toEqual([])
+  })
+
+  it('applies an edit and the reports that come with it in arrival order (SCTX-17)', async () => {
+    const gate = held()
+    const h = await reporting({ resolve: gate.resolve })
+    h.manager.handleHookEvent(h.id, edit())
+    const first = h.manager.reportContext(h.id, { taskId: 1 })
+    const second = h.manager.reportContext(h.id, { taskId: 2 })
+
+    await settle()
+    expect(order(h.emit)).toEqual([])
+
+    gate.release()
+    await Promise.all([first, second])
+
+    expect(order(h.emit)).toEqual(['followed', 1, 2])
+    expect(persistedTask(h)).toEqual({ id: 2, title: null })
+  })
+
+  it('links a report before an edit that comes after it (SCTX-17)', async () => {
+    const h = await reporting()
+    const answer = h.manager.reportContext(h.id, { taskId: 1 })
+    h.manager.handleHookEvent(h.id, edit())
+
+    await answer
+    await settle()
+
+    expect(order(h.emit)).toEqual([1, 'followed'])
+  })
+
+  it('lets the report after one whose link fails apply (SCTX-17)', async () => {
+    let calls = 0
+    const h = await reporting({
+      taskChanged: () => {
+        calls += 1
+        if (calls === 1) throw new Error('tracker down')
+      }
+    })
+    const first = h.manager.reportContext(h.id, { taskId: 1 })
+    const second = h.manager.reportContext(h.id, { taskId: 2 })
+
+    await expect(first).rejects.toThrow('tracker down')
+    expect(await second).toEqual({ text: 'Playground updated: task #2.', isError: false })
+    expect(persistedTask(h)).toEqual({ id: 2, title: null })
+  })
+
+  it('applies a valid report that comes after a refused one (SCTX-17)', async () => {
+    const h = await reporting()
+    const refused = h.manager.reportContext(h.id, { pr: 0 })
+    const valid = h.manager.reportContext(h.id, { taskId: 3 })
+
+    expect(await refused).toEqual({
+      text: 'pr: must be a positive whole number. Nothing was changed.',
+      isError: true
+    })
+    expect(await valid).toEqual({ text: 'Playground updated: task #3.', isError: false })
+    expect(persistedTask(h)).toEqual({ id: 3, title: null })
+  })
+
+  it('lets a report through after an edit whose worktree lookup fails (SCTX-17)', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const h = await reporting({
+        resolve: async () => {
+          throw new Error('disk gone')
+        }
+      })
+      h.manager.handleHookEvent(h.id, edit())
+
+      expect(await h.manager.reportContext(h.id, { taskId: 4 })).toEqual({
+        text: 'Playground updated: task #4.',
+        isError: false
+      })
+      expect(persistedTask(h)).toEqual({ id: 4, title: null })
+      expect(followedEvents(h.emit)).toEqual([])
+      expect(error).toHaveBeenCalled()
+    } finally {
+      error.mockRestore()
+    }
   })
 })

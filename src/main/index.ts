@@ -30,7 +30,7 @@ import type { AgentChild, AgentSpawn } from './agent-spawn'
 import { BinaryResolver } from './binary-resolver'
 import { createActivityHookServer } from './activity-hook-server'
 import { linkTask } from './activity-notification'
-import { buildClaudeHookSettings } from './claude-hook-settings'
+import { buildClaudeHookSettings, buildClaudeMcpConfig } from './claude-hook-settings'
 import { readClipboardPaste } from './clipboard-reader'
 import { ConfigStore } from './config-store'
 import { commitFiles, listCommits, openCommit } from './commit-log'
@@ -50,6 +50,8 @@ import { createHcShell } from './hc/hc-process'
 import { installHc, removeOtherBuilds, type HcBuild } from './hc/hc-install'
 import { HcPort } from './hc/hc-port'
 import { createHookPortStore, startOnProfilePort } from './hook-port'
+import { handleMcp } from './mcp-protocol'
+import { contextServer } from './session-context'
 import { loginSessionClosing } from './login-session'
 import { GitHubGateway } from './github-gateway'
 import { GitHubPrClient } from './github-pr'
@@ -567,16 +569,26 @@ app.whenReady().then(() => {
   })
   // The worktrees a session can follow (SFWT-01): fed by every tree build; a
   // miss inside a workspace lists its repos once, paths only, no change counts
-  // (SFWT-12, SFWT-14).
+  // (SFWT-12, SFWT-14). A repo git cannot list is logged and does not take the
+  // other repos of its workspace down.
   const knownWorktrees = new KnownWorktrees({
-    reread: async (workspacePath) => {
+    reread: async (workspacePath, repoFailed) => {
       const repos = await scanRepos(workspacePath)
       const lists = await Promise.all(
-        repos.map((repo) => listWorktrees(repo.path, () => Promise.resolve(null)))
+        repos.map(async (repo): Promise<string[]> => {
+          try {
+            const worktrees = await listWorktrees(repo.path, () => Promise.resolve(null))
+            return worktrees.map((wt) => wt.path)
+          } catch (err) {
+            repoFailed(err)
+            return []
+          }
+        })
       )
-      return lists.flat().map((wt) => wt.path)
+      return lists.flat()
     },
-    logError: (err) => console.error('[sessions] re-reading worktrees failed', err)
+    logError: (err) => console.error('[sessions] re-reading worktrees failed', err),
+    workspaces: () => registry.list().map((ws) => ws.path)
   })
   handle('tree:get', async () => {
     // Each worktree's count waits its turn in the scheduler (RCNT-17).
@@ -941,14 +953,15 @@ app.whenReady().then(() => {
     emit: emitToWindow
   })
 
-  // Claude Code activity hooks (AD-019). `settingsPath` starts null and is
-  // filled once the server listens, which it does after the running sessions are
-  // back (below); a session is only started after that. If the server cannot
-  // start, sessions launch without reporting activity (ACTV-29).
+  // Claude Code activity hooks (AD-019). `settingsPath` and `mcpConfigPath` start
+  // null and are filled once the server listens, which it does after the running
+  // sessions are back (below); a session is only started after that. If the server
+  // cannot start, sessions launch without reporting activity (ACTV-29).
   const hookServer = createActivityHookServer()
   stopHookServer = () => hookServer.stop()
   const activityHooks: ActivityHooks = {
     settingsPath: null,
+    mcpConfigPath: null,
     taskUrl: null,
     port: null,
     register: (token, sessionId) => hookServer.register(token, sessionId),
@@ -960,12 +973,17 @@ app.whenReady().then(() => {
       store: createHookPortStore(hooksDir),
       log: (line) => console.error(line)
     })
-      .then(({ url, taskUrl, port }) => {
+      .then(({ url, taskUrl, mcpUrl, port }) => {
         // Rewritten every launch: the port may have changed.
         const settingsPath = join(hooksDir, 'claude-settings.json')
+        const mcpConfigPath = join(hooksDir, 'claude-mcp.json')
         mkdirSync(hooksDir, { recursive: true })
         writeFileSync(settingsPath, JSON.stringify(buildClaudeHookSettings(url), null, 2), 'utf8')
+        writeFileSync(mcpConfigPath, JSON.stringify(buildClaudeMcpConfig(mcpUrl), null, 2), 'utf8')
+        // Both files are written before anything is published, so if one fails
+        // sessions start as when the server did not.
         activityHooks.settingsPath = settingsPath
+        activityHooks.mcpConfigPath = mcpConfigPath
         activityHooks.taskUrl = taskUrl
         activityHooks.port = port
       })
@@ -1011,6 +1029,10 @@ app.whenReady().then(() => {
     fsExists: existsSync,
     lifecycle: tracker,
     hooks: activityHooks,
+    // A reported task pins in the background, as a link by id does (SCTX-18).
+    onTaskReported: (task) => {
+      void runLinkedPin(task, linkedPin)
+    },
     // `session:followed` is also the renderer's hint that the tree may lack a
     // worktree the agent just created (SFWT-12).
     worktrees: knownWorktrees,
@@ -1037,6 +1059,13 @@ app.whenReady().then(() => {
     sessions.setTask(sessionId, task)
     void runLinkedPin(task, linkedPin)
   })
+  // The agent's `set_context` tool, answered for the session that holds the token (SCTX-09).
+  hookServer.onMcp((sessionId, request) =>
+    handleMcp(
+      contextServer(app.getVersion(), (args) => sessions.reportContext(sessionId, args)),
+      request
+    )
+  )
   namePoller.onListing((names) => sessions.applyNames(names))
   // Nothing about sessions is answered before the ones still running are back, so
   // the rail never shows one as stopped and Respawn cannot start a second agent

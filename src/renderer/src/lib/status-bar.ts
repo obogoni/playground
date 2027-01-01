@@ -84,6 +84,19 @@ export function barTargetFor(input: BarTargetInput): BarTarget {
 }
 
 /**
+ * The worktree to search for a reported pull request: the one the bar shows for that session, which is
+ * its task's only worktree, else the notice's own (SCTX-23, SBTK-01). The task comes in the notice
+ * because the window's session list may predate the call.
+ */
+export function reportedWorktree(
+  tree: WorkspaceNode[],
+  notice: { worktreePath: string; taskId: number | null }
+): string {
+  const forTask = notice.taskId === null ? [] : worktreesForTask(tree, notice.taskId)
+  return forTask.length === 1 ? forTask[0].worktree.path : notice.worktreePath
+}
+
+/**
  * Split a branch in half for middle truncation (STBR-06), the head taking the
  * odd character. The CSS gives each half at most half the width and clips the
  * head at its end (with the ellipsis) and the tail at its start, so a long

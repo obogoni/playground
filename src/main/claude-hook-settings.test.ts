@@ -1,10 +1,15 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   ACTIVITY_TOKEN_ENV,
   buildClaudeHookSettings,
+  buildClaudeMcpConfig,
   HOOKED_EVENTS,
   HOOK_TIMEOUT_SECONDS
 } from './claude-hook-settings'
+import { contextServer } from './session-context'
 
 const URL = 'http://127.0.0.1:51234/hooks'
 
@@ -75,5 +80,56 @@ describe('buildClaudeHookSettings', () => {
 
   it('survives the round trip through the settings file', () => {
     expect(JSON.parse(JSON.stringify(settings))).toEqual(settings)
+  })
+
+  it('allows the set_context tool and nothing else, without a prompt (SCTX-06)', () => {
+    expect(settings.permissions).toEqual({ allow: ['mcp__playground__set_context'] })
+    expect(Object.keys(settings).sort()).toEqual(
+      ['allowedHttpHookUrls', 'hooks', 'httpHookAllowedEnvVars', 'permissions'].sort()
+    )
+  })
+})
+
+describe('buildClaudeMcpConfig', () => {
+  const MCP_URL = 'http://127.0.0.1:51234/mcp'
+
+  it('serves only the playground server over http, with the session token and alwaysLoad (SCTX-06)', () => {
+    expect(buildClaudeMcpConfig(MCP_URL)).toEqual({
+      mcpServers: {
+        playground: {
+          type: 'http',
+          url: MCP_URL,
+          headers: { Authorization: 'Bearer ${PLAYGROUND_ACTIVITY_TOKEN}' },
+          alwaysLoad: true
+        }
+      }
+    })
+  })
+
+  it('names the server and the permission the way contextServer does (SCTX-06)', () => {
+    const server = contextServer('1.0.0', async () => ({ text: '', isError: false }))
+    const config = buildClaudeMcpConfig(MCP_URL)
+    expect(Object.keys(config.mcpServers)).toEqual([server.name])
+    const allowed = `mcp__${server.name}__${server.tools[0].name}`
+    expect(buildClaudeHookSettings(MCP_URL).permissions.allow).toEqual([allowed])
+  })
+})
+
+describe('README', () => {
+  it('tells the user what set_context does and how to recover it (SCTX-30)', () => {
+    const readme = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'README.md'),
+      'utf8'
+    ).replace(/\s+/g, ' ')
+    for (const text of [
+      'set_context',
+      'next **Respawn**',
+      'three calls in a row',
+      '/mcp',
+      '**Reconnect**',
+      'another program'
+    ]) {
+      expect(readme).toContain(text)
+    }
   })
 })

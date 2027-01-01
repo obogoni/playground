@@ -5,9 +5,12 @@ import {
   joinsRunning,
   landRead,
   landSearches,
+  pickPr,
   providersToAsk,
   prsToRead,
-  type PrLookupEntry
+  reportedLookup,
+  type PrLookupEntry,
+  wantPr
 } from './pr-lookup'
 import { prKey } from './pr-view'
 
@@ -43,6 +46,42 @@ describe('providersToAsk', () => {
       ask: ['azure-devops', 'github'],
       limited: []
     })
+  })
+
+  it('asks the other provider when the rate-limited one is skipped (SCTX-27)', () => {
+    const waiting = wantPr(entry({ limited: ['github'] }), 42)
+    expect(providersToAsk(waiting, false)).toEqual({
+      ask: ['azure-devops'],
+      limited: ['github']
+    })
+  })
+})
+
+describe('wantPr', () => {
+  it('keeps a reported number in place of the one waiting before it (SCTX-24)', () => {
+    const before = entry({ chosen: { target: GH, id: 41 }, wanted: 41 })
+    expect(wantPr(before, 42)).toEqual({ ...before, wanted: 42 })
+  })
+
+  it('starts with no number waiting (SCTX-24)', () => {
+    expect(EMPTY_LOOKUP.wanted).toBeNull()
+  })
+})
+
+describe('pickPr', () => {
+  it('picks the PR by hand and forgets a number waiting (SCTX-25)', () => {
+    const after = pickPr(wantPr(EMPTY_LOOKUP, 42), summary(GH, 41))
+    expect(after.chosen).toEqual({ target: GH, id: 41 })
+    expect(after.shown).toEqual({ target: GH, id: 41 })
+    expect(after.wanted).toBeNull()
+  })
+
+  it('keeps the hand pick when a later search lists the waiting number (SCTX-25)', () => {
+    const picked = pickPr(wantPr(EMPTY_LOOKUP, 42), summary(GH, 41))
+    const after = landSearches(picked, { github: found(summary(GH, 41), summary(GH, 42)) }, [])
+    expect(after.chosen).toEqual({ target: GH, id: 41 })
+    expect(after.shown).toEqual({ target: GH, id: 41 })
+    expect(after.wanted).toBeNull()
   })
 })
 
@@ -96,6 +135,54 @@ describe('landSearches', () => {
     const reads = { [prKey(pr)]: { detail: detail(pr, 'a1'), failure: null } }
     const after = landSearches(entry({ reads }), { github: found(pr) }, [])
     expect(after.reads).toBe(reads)
+  })
+
+  it('picks the only PR with the waiting number, in place of the pick before (SCTX-24)', () => {
+    const before = entry({ chosen: { target: GH, id: 41 }, wanted: 42 })
+    const after = landSearches(before, { github: found(summary(GH, 41), summary(GH, 42)) }, [])
+    expect(after.chosen).toEqual({ target: GH, id: 42 })
+    expect(after.shown).toEqual({ target: GH, id: 42 })
+    expect(after.wanted).toBeNull()
+  })
+
+  it('keeps the pick and the waiting number when no PR has it yet (SCTX-24)', () => {
+    const before = entry({ chosen: { target: GH, id: 41 }, wanted: 42 })
+    const after = landSearches(before, { github: found(summary(GH, 40), summary(GH, 41)) }, [])
+    expect(after.chosen).toEqual({ target: GH, id: 41 })
+    expect(after.shown).toEqual({ target: GH, id: 41 })
+    expect(after.wanted).toBe(42)
+
+    const later = landSearches(
+      after,
+      { github: found(summary(GH, 40), summary(GH, 41), summary(GH, 42)) },
+      []
+    )
+    expect(later.chosen).toEqual({ target: GH, id: 42 })
+    expect(later.shown).toEqual({ target: GH, id: 42 })
+    expect(later.wanted).toBeNull()
+  })
+
+  it('keeps the pick and the waiting number when two PRs have it (SCTX-24)', () => {
+    const before = entry({ chosen: { target: GH, id: 41 }, wanted: 42 })
+    const after = landSearches(
+      before,
+      { github: found(summary(GH, 41), summary(GH, 42)), 'azure-devops': found(summary(ADO, 42)) },
+      []
+    )
+    expect(after.chosen).toEqual({ target: GH, id: 41 })
+    expect(after.wanted).toBe(42)
+  })
+
+  it('leaves nothing picked when two PRs have the waiting number and none was picked (SCTX-24)', () => {
+    const before = wantPr(EMPTY_LOOKUP, 42)
+    const after = landSearches(
+      before,
+      { github: found(summary(GH, 42)), 'azure-devops': found(summary(ADO, 42)) },
+      []
+    )
+    expect(after.chosen).toBeNull()
+    expect(after.shown).toBeNull()
+    expect(after.wanted).toBe(42)
   })
 })
 
@@ -183,5 +270,33 @@ describe('joinsRunning', () => {
   it('never joins a pick or a write, which read one PR without searching', () => {
     expect(joinsRunning({ userDriven: true }, { search: false, userDriven: true })).toBe(false)
     expect(joinsRunning({ userDriven: true }, { ...user, only: [{}] })).toBe(false)
+  })
+
+  it('never joins a lookup an agent reported, whoever runs it (SCTX-23)', () => {
+    const reported = { search: true, userDriven: false, reported: true }
+    expect(joinsRunning({ userDriven: true }, reported)).toBe(false)
+    expect(joinsRunning({ userDriven: false }, reported)).toBe(false)
+  })
+
+  it('still joins a focus lookup that is not reported (SCTX-23)', () => {
+    const plain = { search: true, userDriven: false }
+    expect(joinsRunning({ userDriven: true }, plain)).toBe(true)
+    expect(joinsRunning({ userDriven: false }, plain)).toBe(true)
+  })
+})
+
+describe('reportedLookup', () => {
+  it('is a search that is not driven by the user, and is reported (SCTX-23)', () => {
+    expect(reportedLookup()).toEqual({ search: true, userDriven: false, reported: true })
+  })
+
+  it('never joins a search already running, whichever way that one came (SCTX-23)', () => {
+    expect(joinsRunning({ userDriven: true }, reportedLookup())).toBe(false)
+    expect(joinsRunning({ userDriven: false }, reportedLookup())).toBe(false)
+  })
+
+  it('asks only the providers the rate-limit memory does not hold (SCTX-27)', () => {
+    const { ask } = providersToAsk(entry({ limited: ['github'] }), reportedLookup().userDriven)
+    expect(ask).toEqual(['azure-devops'])
   })
 })

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
+import { basename, normalize } from 'node:path'
 import { commandKey } from '../shared/command-key'
 import type { PersistedSession, SessionStatus, SessionView } from '../shared/config'
 import type { IpcEvent, IpcEvents } from '../shared/ipc-contract'
@@ -20,7 +20,17 @@ import { diagnostics } from './diagnostics'
 import { editedPathOf } from './edited-path'
 import { isInterruptKey, isKeystroke } from './keystroke'
 import type { KnownWorktrees } from './known-worktrees'
+import type { ToolAnswer } from './mcp-protocol'
 import type { PtyExit, PtyHandle, PtyPort, RecoveredTerminal } from './pty-port'
+import {
+  LISTING_FAILED,
+  NOT_RUNNING,
+  missingPath,
+  readContext,
+  refusal,
+  unknownWorktree,
+  updated
+} from './session-context'
 import { SessionRingBuffer } from './session-ring-buffer'
 import { PROMPT_MAX_CHARS } from '../shared/prompt-template'
 import type { TerminalRecord } from './terminal-record'
@@ -42,6 +52,8 @@ export interface ActivityHooks {
   /** Generated `--settings` file; `null` when the server never started, which
    *  degrades every session to the pre-feature rendering (ACTV-29). */
   settingsPath: string | null
+  /** Generated `--mcp-config` file, published together with `settingsPath`; `null` until then (SCTX-06). */
+  mcpConfigPath: string | null
   /** The server's task link url, published with `settingsPath`; `null` until then (ATSK-01). */
   taskUrl: string | null
   /** The port the settings file points at; `null` until the server listens (HCS-32). */
@@ -79,12 +91,20 @@ export interface SessionManagerDeps {
   names?: SessionNames
   /** Told when a session's PTY starts and ends (the time tracker, AD-021); absent = no observer. */
   lifecycle?: SessionLifecycle
-  /** Resolves an edited file to a known worktree (SFWT-01); absent = no session follows one. */
-  worktrees?: Pick<KnownWorktrees, 'match' | 'resolve'>
+  /**
+   * Resolves an edited file, or a worktree the agent reports, to a known worktree (SFWT-01,
+   * SCTX-20); absent = no session follows one.
+   */
+  worktrees?: Pick<KnownWorktrees, 'match' | 'resolve' | 'resolveFresh' | 'resolveAnywhere'>
   /** What sessions are hosted in; absent = the shell chosen in Settings. */
   shell?: () => HostShell
   /** What the end of a Claude transcript says about its turn (HCS-10); absent = never read. */
   readTurn?: (transcriptPath: string) => Promise<TurnState | null>
+  /**
+   * Called with the task an agent reported, once the session is linked to it: the app pins it.
+   * Not awaited; a throw is logged. Absent = nobody is told (SCTX-18).
+   */
+  onTaskReported?: (task: SessionTask) => void
 }
 
 /** Observer of PTY runs: `started` once per spawn/duplicate/respawn, `ended` once per run. */
@@ -176,7 +196,10 @@ interface RunningSession {
   claudeSessionId: string | null
   /** Last name the listing reported for `claudeSessionId`; `null` when none. */
   name: string | null
-  /** The follow decisions of this run, chained so edits apply in arrival order (SFWT-13). */
+  /**
+   * The follow decisions and the agent's reports of this run, chained so each
+   * applies in arrival order (SFWT-13, SCTX-17). A failed one does not stop the rest.
+   */
   follow: Promise<void>
   /** Claude's transcript, from the latest hook payload; `null` until one arrives. */
   transcriptPath: string | null
@@ -366,6 +389,127 @@ export class SessionManager {
     this.deps.lifecycle?.taskChanged(id, task)
     this.deps.emit('session:task', { id, task })
     return this.#toView(next)
+  }
+
+  /**
+   * Apply what the session's agent reports through `set_context`. The call joins
+   * the session's chain on arrival (SCTX-17), so it is checked and applied after
+   * every edit and report that came before it. A refused call changes nothing; a
+   * call that throws rejects here, and the chain carries on.
+   */
+  reportContext(id: string, args: unknown): Promise<ToolAnswer> {
+    const session = this.#running.get(id)
+    if (!session) return Promise.resolve({ text: NOT_RUNNING, isError: true })
+    const answer = session.follow.then(() => this.#applyReport(session, args))
+    session.follow = answer.then(
+      () => {},
+      () => {}
+    )
+    return answer
+  }
+
+  /**
+   * The checks and the change of one report, run in the session's chain (SCTX-14, SCTX-15).
+   * A report that names a worktree lists the worktrees again here, inside the chain, so
+   * a report, unlike an edit, can move a session back to its launch folder (SCTX-20, SCTX-21).
+   * A report with a pull request may list the worktrees too, to find the launch folder's own one
+   * (SCTX-23), before the last check that the session still runs.
+   */
+  async #applyReport(session: RunningSession, args: unknown): Promise<ToolAnswer> {
+    const { id } = session.meta
+    // Checked first: a run that ended, or was replaced, takes no report (SCTX-15).
+    if (this.#running.get(id) !== session) return { text: NOT_RUNNING, isError: true }
+    const read = readContext(args)
+    const sent = read.report.worktree
+    const { cwd, followedPath } = session.meta
+    const found = sent === undefined ? null : await this.#findReported(sent, cwd)
+    // A pull request notice names the worktree of the launch folder when nothing else says where
+    // the session is (SCTX-23). It is found before the last check, like the worktree above.
+    const needsHome =
+      read.report.pr !== undefined &&
+      sent === undefined &&
+      followedPath === undefined &&
+      read.problems.length === 0
+    const home = needsHome ? await this.#launchWorktree(cwd) : cwd
+    // The session may have stopped or been replaced while it listed: then nothing changes (SCTX-15).
+    // From here to the end of this method there is no await.
+    if (this.#running.get(id) !== session) return { text: NOT_RUNNING, isError: true }
+    if (found !== null) {
+      if ('path' in found) read.report.worktree = found.path
+      else read.problems.push({ field: 'worktree', reason: found.reason })
+    }
+    const refused = refusal(read)
+    if (refused !== null) return { text: refused, isError: true }
+    const { taskId, worktree, pr } = read.report
+    // The same task the session already has changes nothing and tells nobody (SCTX-19).
+    if (taskId !== undefined && taskId !== session.meta.task?.id) {
+      this.#linkReported(id, { id: taskId, title: null })
+    }
+    // The launch folder's own worktree sends the session back there (SCTX-21). The match is
+    // read after the listing, because the cache may have been empty before it (SCTX-29).
+    // A worktree the session already follows changes nothing and tells nobody (SCTX-22).
+    if (worktree !== undefined) {
+      const target = worktree === this.deps.worktrees?.match(session.meta.cwd) ? null : worktree
+      if (target !== (session.meta.followedPath ?? null)) this.#setFollowed(id, target)
+    }
+    // Read after the task and the worktree were applied, so the notice carries what came in the same
+    // call and leaves after `session:followed` (SCTX-23, SCTX-26). A session that follows no worktree
+    // names its task; the window finds that task's worktree itself.
+    if (pr !== undefined) {
+      const { followedPath: followed, task } = session.meta
+      this.deps.emit('session:pr-reported', {
+        id,
+        worktreePath: followed ?? worktree ?? home,
+        taskId: followed === undefined ? (task?.id ?? null) : null,
+        pr
+      })
+    }
+    return { text: updated(read.report), isError: false }
+  }
+
+  /**
+   * The worktree of a session's launch folder, for a pull request notice that names no other one
+   * (SCTX-23). It is the folder's worktree in the memory, or in a listing made now when the memory
+   * does not hold it yet; the folder itself when it is in none.
+   */
+  async #launchWorktree(cwd: string): Promise<string> {
+    const worktrees = this.deps.worktrees
+    if (!worktrees) return cwd
+    const known = worktrees.match(cwd)
+    if (known !== null) return known
+    const fresh = await worktrees.resolveFresh(cwd, cwd)
+    return fresh.kind === 'found' ? fresh.path : cwd
+  }
+
+  /**
+   * Finds the worktree a report names, listing the workspaces again (SCTX-13, SCTX-20). The
+   * comparison is textual, so the path is normalized; the refusal names the path as sent.
+   */
+  async #findReported(
+    sent: string,
+    launchFolder: string
+  ): Promise<{ path: string } | { reason: string }> {
+    const path = normalize(sent)
+    if (!this.deps.fsExists(path)) return { reason: missingPath(sent) }
+    const worktrees = this.deps.worktrees
+    if (!worktrees) return { reason: LISTING_FAILED }
+    let fresh = await worktrees.resolveFresh(path, launchFolder)
+    // The launch folder may itself be a worktree outside every workspace: then the first listing
+    // holds nothing for it, so list every workspace before refusing (SCTX-20, SCTX-21).
+    if (fresh.kind === 'unknown') fresh = await worktrees.resolveAnywhere(path)
+    if (fresh.kind === 'found') return { path: fresh.path }
+    return { reason: fresh.kind === 'unknown' ? unknownWorktree(sent) : LISTING_FAILED }
+  }
+
+  /** Link a reported task the way the picker does, then tell the background listener. */
+  #linkReported(id: string, task: SessionTask): void {
+    // Outside any try: a failure of the link rejects the report (SCTX-18).
+    this.setTask(id, task)
+    try {
+      this.deps.onTaskReported?.(task)
+    } catch (err) {
+      console.error('[sessions] reported task listener failed', err)
+    }
   }
 
   /** Clone a session's agent + cwd (+ ad-hoc command, + task link) into a new running one. */
@@ -732,13 +876,20 @@ export class SessionManager {
   #hookable(agent: AgentDef): boolean {
     return (
       this.deps.hooks?.settingsPath != null &&
+      this.deps.hooks?.mcpConfigPath != null &&
       commandKey(agent.command) === HOOKED_COMMAND &&
       !agent.args.includes('--settings')
     )
   }
 
   #withHookSettings(agent: AgentDef): AgentDef {
-    return { ...agent, args: [...agent.args, '--settings', this.deps.hooks!.settingsPath!] }
+    const hooks = this.deps.hooks!
+    // `--mcp-config` takes several values, so it comes before `--settings` and is
+    // never last. `--strict-mcp-config` is never passed: the user's own servers keep working.
+    return {
+      ...agent,
+      args: [...agent.args, '--mcp-config', hooks.mcpConfigPath!, '--settings', hooks.settingsPath!]
+    }
   }
 
   /**

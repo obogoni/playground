@@ -44,6 +44,11 @@ export interface PrLookupEntry {
   /** The pull request picked among several (FPRA-04). */
   chosen: PrRef | null
   /**
+   * The number an agent reported, waiting for a search that lists exactly one
+   * pull request with it; in memory only (SCTX-24).
+   */
+  wanted: number | null
+  /**
    * The pull request the searches last pointed at — the only one, or the one
    * picked — read again even when they stop listing it, so one completed or
    * abandoned elsewhere says so in the Pull request mode (edge case).
@@ -61,6 +66,7 @@ export const EMPTY_LOOKUP: PrLookupEntry = {
   searches: {},
   reads: {},
   chosen: null,
+  wanted: null,
   shown: null,
   limited: [],
   loading: false
@@ -135,11 +141,33 @@ export function providersToAsk(
   return { ask: PROVIDERS.filter((provider) => !limited.includes(provider)), limited }
 }
 
+/** The number a reported pull request waits for (SCTX-24): nothing is picked yet, and it is kept. */
+export function wantPr(entry: PrLookupEntry, id: number): PrLookupEntry {
+  return { ...entry, wanted: id }
+}
+
+/**
+ * How a lookup asked by an agent's report runs (SCTX-23): a fresh search that joins none, and that
+ * keeps the rate-limit memory as a focus does (SCTX-27), so it asks only the providers not limited.
+ */
+export function reportedLookup(): { search: boolean; userDriven: boolean; reported: boolean } {
+  return { search: true, userDriven: false, reported: true }
+}
+
+/** A pull request picked by hand (SCTX-25): it wins, and any waiting number is forgotten. */
+export function pickPr(entry: PrLookupEntry, pr: PrRef): PrLookupEntry {
+  const chosen = refOf(pr)
+  return { ...entry, chosen, shown: chosen, wanted: null }
+}
+
 /**
  * The searches' answers in the entry: each asked provider's answer replaces
  * its last one, a provider not asked keeps its own, and a provider that
  * answered "rate limited" joins the memory (FPRG-26). The pull request they
  * point at becomes the one shown; when they point at none, the last one stays.
+ * A waiting number picks the only pull request that has it, in place of any
+ * earlier pick, and is then forgotten; with none or several, the pick stays and
+ * the number keeps waiting (SCTX-24).
  */
 export function landSearches(
   entry: PrLookupEntry,
@@ -151,11 +179,17 @@ export function landSearches(
     if (answers[provider]?.kind === 'rate-limited') next.add(provider)
   }
   const searches = { ...entry.searches, ...answers }
-  const shown = currentSummary(foundPrs(searches), entry.chosen)
+  const prs = foundPrs(searches)
+  const matches = prs.filter((pr) => pr.id === entry.wanted)
+  const picked = matches.length === 1 ? refOf(matches[0]) : null
+  const chosen = picked ?? entry.chosen
+  const shown = currentSummary(prs, chosen)
   return {
     ...entry,
     searches,
     limited: [...next],
+    chosen,
+    wanted: picked ? null : entry.wanted,
     shown: shown ? refOf(shown) : entry.shown
   }
 }
@@ -212,11 +246,13 @@ export function landRead(
  * rate-limit memory whenever the new one would (FPRG-26). This is how the
  * bar's lookup for a selection and the Pull request mode's lookup for the same
  * worktree make one call per provider (edge case: one lookup serves both).
+ * A lookup reported by an agent never joins: the one already running may have
+ * searched before the pull request existed (SCTX-23).
  */
 export function joinsRunning(
   running: { userDriven: boolean } | undefined,
-  how: { search: boolean; userDriven: boolean; only?: unknown[] }
+  how: { search: boolean; userDriven: boolean; only?: unknown[]; reported?: boolean }
 ): boolean {
-  if (!how.search || how.only || running === undefined) return false
+  if (!how.search || how.only || how.reported || running === undefined) return false
   return running.userDriven || !how.userDriven
 }

@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest'
 import type { AppConfig, SessionView } from '../../../shared/config'
 import type { WorkspaceNode, WorktreeNode } from '../../../shared/tree'
 import type { SyncState } from '../../../shared/git'
-import { barTargetFor, fetchAgeLabel, splitBranch, syncSectionFor } from './status-bar'
+import {
+  barTargetFor,
+  fetchAgeLabel,
+  reportedWorktree,
+  splitBranch,
+  syncSectionFor
+} from './status-bar'
 
 function wt(path: string, branch: string, isDefault = false): WorktreeNode {
   return { id: path, branch, path, isDefault, dirty: false, changes: 0 }
@@ -305,6 +311,44 @@ describe('barTargetFor', () => {
       selectedSessionId: 's-gone'
     })
     expect(withoutSelection).toEqual({ kind: 'none' })
+  })
+})
+
+describe('reportedWorktree', () => {
+  const NOTICE_PATH = 'C:/work/acme/widget'
+
+  it("searches the notice's task's only worktree (SCTX-23, SBTK-01)", () => {
+    expect(reportedWorktree(tree, { worktreePath: NOTICE_PATH, taskId: 12345 })).toBe(
+      'C:/work/acme/widget-12345'
+    )
+  })
+
+  it("searches the notice's worktree when its task has none (SCTX-23)", () => {
+    expect(reportedWorktree(tree, { worktreePath: NOTICE_PATH, taskId: 999 })).toBe(NOTICE_PATH)
+  })
+
+  it("searches the notice's worktree when its task has two worktrees (SCTX-23)", () => {
+    const twoForTask: WorkspaceNode[] = [
+      {
+        ...tree[0],
+        repos: [
+          {
+            ...tree[0].repos[0],
+            worktrees: [
+              ...tree[0].repos[0].worktrees,
+              wt('C:/work/acme/widget-other', 'user/dev/12345-other')
+            ]
+          }
+        ]
+      }
+    ]
+    expect(reportedWorktree(twoForTask, { worktreePath: NOTICE_PATH, taskId: 12345 })).toBe(
+      NOTICE_PATH
+    )
+  })
+
+  it("searches the notice's worktree when it names no task, even with task worktrees (SCTX-23)", () => {
+    expect(reportedWorktree(tree, { worktreePath: NOTICE_PATH, taskId: null })).toBe(NOTICE_PATH)
   })
 })
 

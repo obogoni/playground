@@ -6,9 +6,12 @@ import {
   joinsRunning,
   landRead,
   landSearches,
+  pickPr,
   providersToAsk,
   prsToRead,
   refOf,
+  reportedLookup,
+  wantPr,
   type PrLookupEntry,
   type PrSearches
 } from './pr-lookup'
@@ -28,6 +31,8 @@ export interface LookupHow {
   afterWrite?: boolean
   /** Read only these pull requests, not every one the searches found: a pick, a write. */
   only?: PrRef[]
+  /** An agent reported a pull request: never joins a lookup already running (SCTX-23). */
+  reported?: boolean
 }
 
 export interface UsePrLookup {
@@ -39,6 +44,8 @@ export interface UsePrLookup {
   refresh: () => void
   /** Picks one of several pull requests for a worktree and reads it (FPRA-04, SPRL-10, 13). */
   choose: (worktreePath: string, pr: PrRef) => void
+  /** Keeps the number an agent reported for a worktree and searches it again at once (SCTX-23, SCTX-24). */
+  report: (worktreePath: string, pr: number) => void
   /** Applies what a successful write changed to the detail on screen, until the reload brings the provider's copy. */
   amend: (worktreePath: string, pr: PrRef, apply: (detail: PrDetail) => PrDetail) => void
 }
@@ -59,7 +66,8 @@ interface Running {
  * every pull request found in full, for its reviewers. It runs when the bar's
  * worktree changes, when the window regains focus — debounced by 5 s — on
  * Refresh, and when the Pull request mode asks: entering it, a pick, its own
- * refresh, after a write (FPRA-33, SPRL-01, 02). No timer ever starts one.
+ * refresh, after a write, and when an agent reports the pull request it opened
+ * (FPRA-33, SPRL-01, 02, SCTX-23). No timer ever starts one.
  *
  * Each worktree's latest lookup wins: an answer to an older one is dropped,
  * and an answer always lands in its own worktree's entry, so a late answer
@@ -171,8 +179,17 @@ export function usePrLookup({ target }: { target: string | null }): UsePrLookup 
   const choose = useCallback(
     (wt: string, pr: PrRef): void => {
       const chosen = refOf(pr)
-      patch(wt, (entry) => ({ ...entry, chosen, shown: chosen }))
+      patch(wt, (entry) => pickPr(entry, chosen))
       void load(wt, { search: false, userDriven: true, only: [chosen] })
+    },
+    [patch, load]
+  )
+
+  // SCTX-23, SCTX-24: the number waits in the entry; the search that follows picks it when it lists it.
+  const report = useCallback(
+    (wt: string, pr: number): void => {
+      patch(wt, (entry) => wantPr(entry, pr))
+      void load(wt, reportedLookup())
     },
     [patch, load]
   )
@@ -197,7 +214,7 @@ export function usePrLookup({ target }: { target: string | null }): UsePrLookup 
     [byWorktree]
   )
 
-  return { entryFor, load, refresh, choose, amend }
+  return { entryFor, load, refresh, choose, report, amend }
 }
 
 /** One provider's search for the worktree's branch (FPRA-02, FPRG-06). */

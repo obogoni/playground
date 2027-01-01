@@ -46,7 +46,7 @@ import { useFiles } from './lib/use-files'
 import { useGitHubStatus } from './lib/use-github-status'
 import { useHostStatus } from './lib/use-host-status'
 import { usePrLookup } from './lib/use-pr-lookup'
-import { barTargetFor } from './lib/status-bar'
+import { barTargetFor, reportedWorktree } from './lib/status-bar'
 import { useSessions } from './lib/use-sessions'
 import { useTime } from './lib/use-time'
 import { useLatestCallback } from './lib/use-latest-callback'
@@ -388,6 +388,17 @@ function App(): JSX.Element {
   // A session moved to a worktree the agent may have just created, which the
   // tree does not hold until it is read again (SFWT-11, SFWT-12).
   useEffect(() => api.on('session:followed', () => refreshTree()), [refreshTree])
+
+  // An agent reported the pull request it opened: search its worktree at once (SCTX-23). Any session,
+  // not only the selected one, since the entry is kept per worktree; the tree is read through the ref.
+  const { report: reportPr } = prLookup
+  useEffect(
+    () =>
+      api.on('session:pr-reported', (notice) =>
+        reportPr(reportedWorktree(turnContext.current.tree, notice), notice.pr)
+      ),
+    [reportPr]
+  )
 
   const addWorkspace = useLatestCallback((): void => {
     api
