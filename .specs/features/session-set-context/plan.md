@@ -35,11 +35,12 @@ When this ships, every Claude session the app starts has one tool, `set_context`
 | Our `playground` entry wins over a user-level server with the same name | probe | the user's one received no request |
 | With `alwaysLoad: true` the tool is there from the start; without it, 2 of 6 runs sent an empty call first | proposal | - |
 | `permissions.allow` with `mcp__playground__set_context` removes the prompt | probe, proposal | - |
-| The `instructions` of `initialize` reach the model, as reliably as `--append-system-prompt-file` | proposal | 12 of 12 prompts with an id gave the right `taskId`; 4 of 4 with other numbers gave no call. **The wording in criterion 7 is new, and was not measured** |
+| The `instructions` of `initialize` reach the model, as reliably as `--append-system-prompt-file` | proposal | 12 of 12 prompts with an id gave the right `taskId`; 4 of 4 with other numbers gave no call. The wording in criterion 7 is newer; the next row measures it |
+| The wording of criterion 7 makes the model report what it should, and nothing else | measurement of 2027-01-01: Claude Code 2.1.358, `claude-opus-5-6`, Linux, one run per prompt, the real `mcp-protocol.ts` and `session-context.ts` behind a stand-in HTTP server | 12 of 12 prompts with a work item id called `set_context` first, with the right `taskId` alone; 4 of 4 with other numbers and 4 of 4 with a GitHub issue or pull request sent no `taskId` (one of them was cut at 8 actions); 4 of 4 reported a worktree or a pull request after a task and did not repeat the `taskId` |
 | Claude Code sends no `Origin` header | probe | full headers of a call recorded |
 | A session whose server was closed for 63 s calls the tool when it is back, with no reconnect | probe | true when it made no call meanwhile, and when it made one that failed |
 | **After 3 calls in a row fail, Claude Code closes the connection, retries 5 times in about 15 s, and gives up** | probe | closed for 68 s and open again, the tool was still gone 4 minutes later: `No such tool available [...] Its MCP server 'playground' has disconnected`. [Claude Code's docs](https://code.claude.com/docs/en/mcp#automatic-reconnection) say to reconnect from `/mcp`; the probe did not try it |
-| The same on Windows | **not verified** | criterion 32 |
+| The session tells the app its task, worktree and pull request on Windows | Windows 11, built app, 2026-12-31 | the smoke passes its 23 checks; a real Claude session in `pwsh` and one in `cmd` made the right call in 3 of 3 prompts each (criterion 32). Losing the tool after 3 failed calls was not tried there |
 
 ## Shape
 
